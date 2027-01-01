@@ -92,7 +92,8 @@ is wrong, the section it affects is named so the impact is easy to find.
 ## 4. Technical decisions
 
 Each decision compares options, recommends one, and gives reasons, risks and
-a fallback. Sources were read on 2027-01-01, mostly from the projects' own
+a fallback. Rows marked "decided" were approved by the project owner; the
+fallbacks still apply if a milestone disproves the choice. Sources were read on 2027-01-01, mostly from the projects' own
 source trees and Apple's developer documentation.
 
 Research limits: `tailscale.com` documentation, Apple's support site and the
@@ -103,9 +104,9 @@ they are widely repeated.
 | # | Decision | Recommendation | Fallback |
 |---|---|---|---|
 | 4.1 | Terminal engine | SwiftTerm | libghostty-vt with an own renderer |
-| 4.2 | SSH library | Go `x/crypto/ssh`, inside the Go bridge | libssh2 |
-| 4.3 | Tailscale embedding | Own thin Go bridge over `tsnet` | `libtailscale` as shipped |
-| 4.4 | tmux integration | Control mode, with plain mode as automatic fallback | Plain mode only |
+| 4.2 | SSH library | Go `x/crypto/ssh`, inside the Go bridge (decided) | libssh2 |
+| 4.3 | Tailscale embedding | Own thin Go bridge over `tsnet` (decided) | `libtailscale` as shipped |
+| 4.4 | tmux integration | Control mode, with plain mode as automatic fallback (decided) | Plain mode only |
 | 4.5 | Password flow | Native secure field, filled by the user through the AutoFill key; optional save to the app's Keychain | Same, without AutoFill guidance |
 | 4.6 | Storage and sync | iCloud sync in v1 (decided): iCloud Keychain for keys, passwords and known hosts; CloudKit for hosts and session records | `NSUbiquitousKeyValueStore` for hosts |
 | 4.7 | Minimum iOS | iOS 27.0 (decided) | iOS 26 |
@@ -181,7 +182,7 @@ All rows are **verified** from each project's source tree on 2027-01-01:
 [libssh2](https://github.com/libssh2/libssh2),
 [libssh mirror](https://github.com/libssh/libssh-mirror).
 
-**Recommendation: Go `golang.org/x/crypto/ssh`, compiled into the same Go
+**Decided: Go `golang.org/x/crypto/ssh`, compiled into the same Go
 archive as the Tailscale node (section 4.3).**
 
 Reasons:
@@ -246,7 +247,7 @@ Sources, all **verified** 2027-01-01:
 [`tsnet.go`](https://github.com/tailscale/tailscale/blob/main/tsnet/tsnet.go),
 [`ipn/store.go`](https://github.com/tailscale/tailscale/blob/main/ipn/store.go).
 
-**Recommendation: option A, a thin Go bridge over `tsnet` that also hosts the
+**Decided: option A, a thin Go bridge over `tsnet` that also hosts the
 SSH client.** libtailscale's source is the reference for how to build it for
 iOS (`make ios` produces an App Store-suitable framework, **verified** in its
 Swift README).
@@ -313,7 +314,7 @@ RHEL 8 has 2.7. Ubuntu figures are **verified**
 ([packages.ubuntu.com](https://packages.ubuntu.com/search?keywords=tmux));
 the others are **assumptions** from search results.
 
-**Recommendation: control mode is the primary integration. Plain mode is the
+**Decided: control mode is the primary integration. Plain mode is the
 automatic fallback.** The product's second goal cannot be met in plain mode,
 because the app never receives the scrollback.
 
@@ -461,8 +462,8 @@ choice, labelled "This device only". Without a synced key the second device
 cannot authenticate until the user authorises a separate key on the server,
 which defeats the goal. With sync off, Secure Enclave remains the default.
 
-This trades hardware binding for cross-device use and is listed as a
-decision in section 13.
+This trades hardware binding for cross-device use. The project owner
+approved it.
 
 #### How resume on another device works
 
