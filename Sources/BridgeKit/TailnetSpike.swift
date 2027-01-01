@@ -8,6 +8,20 @@ import Foundation
 // Every bridge call here blocks, some for seconds, so none runs on Swift's cooperative
 // thread pool: they run on a concurrent dispatch queue and resume a continuation.
 
+/// What the node made of a network change: its own idea of the interface that carries the
+/// default route, before and after it re-read the network.
+public struct NetworkChange: Decodable, Sendable, Equatable {
+    public let interfaceBefore: String?
+    public let interfaceAfter: String?
+    let error: String?
+
+    public init(interfaceBefore: String?, interfaceAfter: String?) {
+        self.interfaceBefore = interfaceBefore
+        self.interfaceAfter = interfaceAfter
+        self.error = nil
+    }
+}
+
 /// State of the embedded Tailscale node, as the bridge reports it.
 public struct TailnetStatus: Decodable, Sendable, Equatable {
     public struct Peer: Decodable, Sendable, Equatable, Identifiable {
@@ -126,9 +140,19 @@ public enum TailnetSpike {
         try await command { ownterm_tailnet_logout() }
     }
 
-    /// Makes the node reopen its sockets. Call when the app returns to the foreground.
+    /// Makes the node reopen its sockets and nothing more.
     public static func rebind() async throws(BridgeError) {
         try await command { ownterm_tailnet_rebind() }
+    }
+
+    /// Tells the node that the device's network may have changed. `interface` is the one
+    /// that now carries the default route, as `NWPathMonitor` names it, or nil if unknown.
+    /// Call on every new network path and when the app returns to the foreground.
+    public static func networkChanged(interface: String?) async throws(BridgeError) -> NetworkChange {
+        let name = interface ?? ""
+        let change = try await decode(NetworkChange.self) { ownterm_tailnet_network_changed(name) }
+        if let message = change.error, !message.isEmpty { throw BridgeError(message: message) }
+        return change
     }
 
     /// Connects to `address` (`host` or `host:port`, port 22 by default) and reads the SSH

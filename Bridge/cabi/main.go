@@ -111,6 +111,17 @@ func ownterm_tailnet_rebind() *C.char {
 	return replyError(tailnet.Rebind(ctx))
 }
 
+//export ownterm_tailnet_network_changed
+func ownterm_tailnet_network_changed(interfaceName *C.ownterm_cstring) *C.char {
+	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+	defer cancel()
+	change, err := tailnet.NetworkChanged(ctx, C.GoString((*C.char)(interfaceName)))
+	if err != nil {
+		change.Error = err.Error()
+	}
+	return reply(change)
+}
+
 //export ownterm_ssh_banner
 func ownterm_ssh_banner(address *C.ownterm_cstring, viaTailnet, timeoutMillis C.int32_t) *C.char {
 	timeout := time.Duration(timeoutMillis) * time.Millisecond

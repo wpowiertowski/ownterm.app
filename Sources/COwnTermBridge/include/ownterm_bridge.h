@@ -49,8 +49,15 @@ char *ownterm_tailnet_login(void);
 /// Signs the node out of the tailnet.
 char *ownterm_tailnet_logout(void);
 
-/// Makes the node reopen its sockets. Called when the app returns to the foreground.
+/// Makes the node reopen its sockets and nothing more.
 char *ownterm_tailnet_rebind(void);
+
+/// Tells the node that the device's network may have changed: it re-reads the interfaces,
+/// reopens its sockets and looks for its endpoints again. interface_name is the interface
+/// that now carries the default route, as the system's path monitor names it, or "" if
+/// unknown. Called on every new network path and when the app returns to the foreground.
+/// Returns interfaceBefore, interfaceAfter and error.
+char *ownterm_tailnet_network_changed(const char *interface_name);
 
 /// Connects to address ("host" or "host:port", port 22 by default), through the tailnet
 /// node if via_tailnet is non-zero, and reads the SSH identification line.

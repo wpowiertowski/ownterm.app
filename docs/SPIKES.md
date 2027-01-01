@@ -9,7 +9,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 
 | Spike | Screen | Status |
 |---|---|---|
-| S1. Embedded Tailscale node | S1: Tailscale node | Partly run on an iPhone: sign-in and the device list work. The dial, relaunch and suspend steps are still to do. |
+| S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular needed a node restart and took 10.7 seconds; the fix for that and the 1-hour suspend are still to run. |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Built. Not yet run on a device. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
@@ -36,8 +36,10 @@ switched off, so that a successful dial proves the embedded node did the work.
 5. **Suspend.** With Dial again when the app returns switched on and a tailnet host
    entered, go to the Home Screen, lock the device, and come back after each of 10 seconds,
    5 minutes and 1 hour. Repeat after changing between Wi-Fi and cellular while away.
-   The app rebinds the node's sockets, dials, and restarts the node only if that dial
-   fails. Each return writes one log line starting with `RESULT`.
+   The app tells the node which network interface is current, dials, and restarts the
+   node only if that dial fails. Each return writes one log line starting with `RESULT`.
+   Lines starting with `network` and `node told of` show what the system reported and
+   what the node made of it.
 6. **Memory and size.** Note App memory on the screen when idle and after a dial. The
    added download size is measured from the TestFlight build, not on the device.
 

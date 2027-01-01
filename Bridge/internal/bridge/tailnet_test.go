@@ -30,6 +30,9 @@ func TestStoppedTailnet(t *testing.T) {
 	if _, err := node.Dial(ctx, "tcp", "host:22"); !errors.Is(err, ErrTailnetStopped) {
 		t.Errorf("Dial on a stopped node: %v", err)
 	}
+	if _, err := node.NetworkChanged(ctx, "en0"); !errors.Is(err, ErrTailnetStopped) {
+		t.Errorf("NetworkChanged on a stopped node: %v", err)
+	}
 	if err := node.Stop(); err != nil {
 		t.Errorf("Stop on a stopped node: %v", err)
 	}
@@ -116,6 +119,19 @@ func TestTailnetLive(t *testing.T) {
 	}
 	if err := node.Rebind(ctx); err != nil {
 		t.Errorf("Rebind: %v", err)
+	}
+	// With no interface named, and with one that does not exist: neither may
+	// fail or hold the call up for longer than the wait for the monitor.
+	for _, name := range []string{"", "ownterm-no-such-interface0"} {
+		started := time.Now()
+		change, err := node.NetworkChanged(ctx, name)
+		if err != nil {
+			t.Errorf("NetworkChanged(%q): %v", name, err)
+		}
+		if waited := time.Since(started); waited > networkChangeWait+2*time.Second {
+			t.Errorf("NetworkChanged(%q) took %v", name, waited)
+		}
+		t.Logf("NetworkChanged(%q): %+v", name, change)
 	}
 	if err := node.Stop(); err != nil {
 		t.Errorf("Stop: %v", err)
