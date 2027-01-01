@@ -63,3 +63,7 @@ fastlane/test_output
 
 # Go bridge build output
 Bridge/build/
+
+# Test server keys and addresses
+Tests/Servers/.keys/
+Tests/Servers/.env.test

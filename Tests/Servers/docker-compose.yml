@@ -1,0 +1,29 @@
+# SSH servers for integration tests. See README.md in this directory.
+#
+# Ports are bound to loopback only. Tests read the addresses from the
+# environment variables written by up.sh.
+name: ownterm-test-servers
+
+x-sshd: &sshd
+  volumes:
+    - ./.keys:/test-keys:ro
+  restart: "no"
+
+services:
+  sshd-tmux-current:
+    <<: *sshd
+    build:
+      context: ./sshd
+      args:
+        INSTALL_TMUX: "1"
+    ports:
+      - "127.0.0.1:2201:22"
+
+  sshd-no-tmux:
+    <<: *sshd
+    build:
+      context: ./sshd
+      args:
+        INSTALL_TMUX: "0"
+    ports:
+      - "127.0.0.1:2202:22"
