@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Go bridge as a C archive.
 #
-#   scripts/build-bridge.sh host   Archive for this machine, used by `swift test`.
+#   scripts/build-bridge.sh host   Archive for this machine. Prints the directory that holds it
+#                                  as the last line of output; scripts/test.sh passes that to SwiftPM.
 #   scripts/build-bridge.sh ios    OwnTermBridge.xcframework for device and simulator (needs Xcode).
 #
 # Output goes to Bridge/build/, which is not committed.
@@ -17,24 +18,44 @@ ios_min="${OWNTERM_BRIDGE_IOS_MIN:-17.0}"
 build() { # build <output> [go build flags...]
   local output="$1"; shift
   (cd "$root/Bridge" && CGO_ENABLED=1 go build -trimpath -buildmode=c-archive "$@" -o "$output" ./cabi)
-  rm -f "${output%.a}.h" # cgo's generated header; the hand-written one is the contract
+}
+
+# Fails if a function declared in both the hand-written header and the header cgo generated
+# has different types in the two. C rejects incompatible redeclarations.
+# It cannot see a function that is missing from one of them; the linker reports those.
+check_header() { # check_header <generated header> [compiler flags...]
+  local generated="$1"; shift
+  "${CC:-cc}" "$@" -fsyntax-only -x c -I "$header_dir" -include ownterm_bridge.h "$generated" \
+    || { echo "error: $header_dir/ownterm_bridge.h does not match the exports in Bridge/cabi" >&2; exit 1; }
+  rm -f "$generated"
 }
 
 build_ios() { # build_ios <sdk> <goarch> <clang target> <output>
   local sdk="$1" goarch="$2" target="$3" output="$4" sdkroot
   sdkroot="$(xcrun --sdk "$sdk" --show-sdk-path)"
+  # Setting CGO_CFLAGS replaces Go's default of -g -O2, so they are repeated here.
   GOOS=ios GOARCH="$goarch" \
     CC="$(xcrun --sdk "$sdk" --find clang)" \
-    CGO_CFLAGS="-isysroot $sdkroot -target $target" \
+    CGO_CFLAGS="-g -O2 -isysroot $sdkroot -target $target" \
     CGO_LDFLAGS="-isysroot $sdkroot -target $target" \
     build "$output" -tags ios -ldflags=-w
+  rm -f "${output%.a}.h"
 }
+
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-16; }
 
 case "${1:-host}" in
   host)
-    mkdir -p "$out/host"
-    build "$out/host/$lib"
-    echo "built $out/host/$lib"
+    staging="$out/host-staging"
+    rm -rf "$staging"
+    mkdir -p "$staging"
+    build "$staging/$lib" >&2
+    check_header "$staging/${lib%.a}.h" >&2
+    # The directory is named after the archive's hash: see the comment in Package.swift.
+    dir="$out/host-$(sha256 "$staging/$lib")"
+    find "$out" -maxdepth 1 -type d -name 'host-*' ! -name host-staging ! -path "$dir" -exec rm -rf {} +
+    if [ -d "$dir" ]; then rm -rf "$staging"; else mv "$staging" "$dir"; fi
+    echo "$dir"
     ;;
   ios)
     command -v xcodebuild >/dev/null || { echo "error: the ios build needs Xcode" >&2; exit 1; }
@@ -44,6 +65,8 @@ case "${1:-host}" in
     build_ios iphonesimulator arm64 "arm64-apple-ios$ios_min-simulator" "$out/ios/sim-arm64/$lib"
     build_ios iphonesimulator amd64 "x86_64-apple-ios$ios_min-simulator" "$out/ios/sim-x86_64/$lib"
     lipo -create -output "$out/ios/sim/$lib" "$out/ios/sim-arm64/$lib" "$out/ios/sim-x86_64/$lib"
+    # Headers only, no module map: the Swift package's COwnTermBridge target provides the
+    # module. How the app target consumes this is settled in milestone M1.
     xcodebuild -create-xcframework \
       -library "$out/ios/device/$lib" -headers "$header_dir" \
       -library "$out/ios/sim/$lib" -headers "$header_dir" \
