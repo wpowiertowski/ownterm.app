@@ -216,8 +216,8 @@ Risks:
   one callback per read). Milestone M1 measures it.
 - The bridge API is custom code that only this project maintains. It is kept
   narrow: connect, authenticate callbacks, open PTY, write, resize, close.
-- swift-nio-ssh does not implement ChaCha20-Poly1305 or RSA; Go does, so
-  algorithm coverage is not a concern with the recommended choice.
+- `x/crypto/ssh` is a library, not a client: `ssh_config` parsing, agent
+  support and connection reuse are not included and are not needed for v1.
 
 Fallback: libssh2 (master, with OpenSSL) reading and writing a connection
 obtained from `tailscale_dial`. It is feature-complete and BSD-licensed, but
