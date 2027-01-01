@@ -107,7 +107,7 @@ they are widely repeated.
 | 4.3 | Tailscale embedding | Own thin Go bridge over `tsnet` | `libtailscale` as shipped |
 | 4.4 | tmux integration | Control mode, with plain mode as automatic fallback | Plain mode only |
 | 4.5 | Password flow | Native secure field, filled by the user through the AutoFill key; optional save to the app's Keychain | Same, without AutoFill guidance |
-| 4.6 | Storage and sync | Keychain for secrets, JSON files for the rest, no iCloud sync in v1 | none needed |
+| 4.6 | Storage and sync | iCloud sync in v1 (decided): iCloud Keychain for keys, passwords and known hosts; CloudKit for hosts and session records | `NSUbiquitousKeyValueStore` for hosts |
 | 4.7 | Minimum iOS | iOS 27.0 (decided) | iOS 26 |
 
 ### 4.1 Terminal engine
@@ -406,8 +406,9 @@ Exact user steps, first connection with a password stored in Apple Passwords:
    user types part of the host name in its search field and taps the entry.
 6. The field is filled. The user taps Connect.
 7. After a successful login, OwnTerm asks once: "Save this password in
-   OwnTerm?" If yes, it is stored in the app's Keychain behind Face ID
-   (section 4.6), and later connections need only Face ID.
+   OwnTerm?" If yes, it is stored in the Keychain and synced through iCloud
+   Keychain (section 4.6). Later connections, on any of the user's devices,
+   need only Face ID.
 
 Steps 3 to 6 on the current iOS are **assumptions** until spike S3 is run on
 a device; the documentation confirms the capability, not the exact taps.
@@ -421,57 +422,155 @@ still works with paste and with the app's own Keychain.
 
 ### 4.6 Storage and sync
 
-| Data | Options considered | Recommendation |
-|---|---|---|
-| Hosts, settings | SwiftData; SQLite via GRDB; Codable JSON files | **JSON files** in Application Support with file protection `completeUntilFirstUserAuthentication`. The data is a few kilobytes. No schema migrations framework, easy to test, easy to export. |
-| Known hosts | Same store as hosts; OpenSSH `known_hosts` file format | **JSON file**, one record per host and port with key type, fingerprint and first-seen date. Import and export in OpenSSH format is later work. |
-| Software private keys (Ed25519, imported RSA and ECDSA) | Keychain generic password items; files | **Keychain**, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, with optional `.userPresence` per key. |
-| Hardware-bound keys | Secure Enclave P-256; none | **Secure Enclave P-256 is the default for keys generated in the app.** The public key is `ecdsa-sha2-nistp256`. |
-| Saved passwords | Keychain; Apple Passwords (not possible, section 4.5) | **Keychain**, `WhenUnlockedThisDeviceOnly` with `.userPresence`. |
-| Tailscale node state | Files; Keychain through a custom state store | **Keychain**, `AfterFirstUnlockThisDeviceOnly`, never synchronised. |
+iCloud sync is in v1, as the project owner decided: a session started on
+iPhone must be resumable on iPad. That needs four things on the second
+device: the host record, a way to authenticate, the host's known key, and
+the tmux session name. The session itself already lives on the server.
 
-Facts behind these choices, **verified** in Apple's documentation:
+#### Where each kind of data lives
 
+| Data | Options considered | Recommendation | Syncs |
+|---|---|---|---|
+| Hosts, settings, session records | `CKSyncEngine` on the CloudKit private database; `NSUbiquitousKeyValueStore`; SwiftData with CloudKit | **Local JSON files as the source of truth, mirrored by `CKSyncEngine`** to a custom zone in the user's private database. Host names, user names and addresses go in `encryptedValues`. | yes |
+| Software private keys (Ed25519, imported RSA and ECDSA) | iCloud Keychain; CloudKit; device-only Keychain | **Keychain items with `kSecAttrSynchronizable`**, accessibility `WhenUnlocked`. Each key can instead be marked "this device only". | yes, per key |
+| Known host keys | iCloud Keychain; CloudKit; local file | **Synchronisable Keychain items**, one per host and port. They are small, and their integrity matters as much as a key's. | yes |
+| Saved passwords | iCloud Keychain; device-only Keychain | **Synchronisable Keychain items.** | yes |
+| Secure Enclave P-256 keys | | Offered per key as the "this device only" choice. Public key type `ecdsa-sha2-nistp256`. | no, cannot |
+| Tailscale node state | Files; Keychain through a custom state store | **Keychain**, `AfterFirstUnlockThisDeviceOnly`. Each device is its own tailnet node and signs in once. | no, must not |
+| Terminal contents and scrollback | | Not stored. The second device gets scrollback from tmux on attach (section 4.4). | no |
+
+Why two stores: iCloud Keychain is end-to-end encrypted for every user, so
+it takes everything that grants or establishes trust. CloudKit takes the
+structured, non-secret records, where change tracking and per-record
+conflict handling are worth having.
+
+Why not the alternatives for hosts:
+
+- `NSUbiquitousKeyValueStore` is the least code, but Apple says not to put
+  personal information in it because it is stored unencrypted on disk, and
+  it is capped at 1 MB and 1,024 keys. It is the fallback.
+- SwiftData with CloudKit forbids unique constraints, allows only additive
+  schema changes once in production, and hides sync behind a framework that
+  is hard to test. The data here is too small to need it.
+
+#### Key type default
+
+With sync on, **the default for a new key is Ed25519 stored in iCloud
+Keychain**, labelled "All my devices". Secure Enclave P-256 is the other
+choice, labelled "This device only". Without a synced key the second device
+cannot authenticate until the user authorises a separate key on the server,
+which defeats the goal. With sync off, Secure Enclave remains the default.
+
+This trades hardware binding for cross-device use and is listed as a
+decision in section 13.
+
+#### How resume on another device works
+
+1. On iPhone, when a session reaches `Attached` with tmux, the app writes a
+   session record: host ID, tmux session name, device name, last-active
+   time. It updates the time when the app goes to the background.
+2. While the session is on screen, the app also advertises an
+   `NSUserActivity` with the host ID and session name for Handoff.
+3. On iPad, OwnTerm fetches changes when it comes to the foreground. The
+   host list shows a "Continue" section with sessions last active on other
+   devices. If Handoff is available, the system also offers the app in the
+   Dock.
+4. The user taps the session. The iPad connects with its own transport (its
+   own tailnet node if the host is on the tailnet), finds the host key
+   already trusted, authenticates with the synced key, and attaches to the
+   same tmux session name. Control-mode attach delivers the scrollback.
+5. If the iPhone is still attached, tmux serves both clients. Normally it is
+   not, because the app detaches when backgrounded (section 7).
+
+Hosts without tmux have no session record and cannot be resumed.
+
+#### Conflicts, deletion and account changes
+
+| Case | Behaviour |
+|---|---|
+| Same host edited on two devices | Per record, the later modification wins. Records are small and edits are rare; no field-level merge in v1. |
+| Delete | Propagates to all devices. Deleting a host also deletes its saved password and known key everywhere. A key is deleted everywhere only after a confirmation that names the consequence. |
+| Known key differs between devices | Whichever device connects next sees a mismatch against the synced key and blocks, exactly as for a local mismatch (section 7). |
+| iCloud signed out, or iCloud Keychain off | The app keeps working from local data. CloudKit sync pauses; synchronisable Keychain items stay on the device (**assumption**). Settings shows the state. |
+| Apple Account changed | Local data is kept but detached from sync until the user chooses to merge into the new account or start clean. |
+| Keychain reset (encrypted CloudKit data lost) | The zone is deleted, recreated and re-uploaded from the local files, as Apple's documentation prescribes. |
+| Sync turned off in OwnTerm | Nothing is deleted. New changes stay local. Existing synchronisable keys remain in iCloud Keychain until the user converts or deletes them. |
+
+#### Facts behind these choices
+
+**Verified** in Apple's documentation unless marked:
+
+- `kSecAttrSynchronizable` syncs passwords, certificates and keys through
+  iCloud Keychain, cannot be combined with `ThisDeviceOnly` accessibility,
+  and updates or deletes affect every device's copy
+  ([kSecAttrSynchronizable](https://developer.apple.com/documentation/security/ksecattrsynchronizable)).
+- iCloud Keychain is end-to-end encrypted whether or not Advanced Data
+  Protection is on. Source: an Apple engineer's statement on the
+  [Developer Forums](https://developer.apple.com/forums/thread/93373);
+  Apple's security overview could not be read, so **assumption**.
+- Whether a synchronisable item may also carry an access-control flag such
+  as `.userPresence` is not documented. The design assumes it may not and
+  gates synced secrets with an app-level Face ID check (`LAContext`)
+  instead. **assumption**; M5 tests it. This gate is weaker than Keychain
+  access control: the system does not enforce it.
+- No notification of remote Keychain changes is documented. The app
+  re-reads synchronisable items on foreground. **assumption** that none
+  exists.
+- `CKSyncEngine` is available from iOS 17, needs the CloudKit and remote
+  notifications entitlements, stays dormant with no account and reports
+  account changes to the app
+  ([CKSyncEngine](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5)).
+- CloudKit `encryptedValues` are encrypted with key material from the
+  user's iCloud Keychain, cannot be indexed, and are lost if the user resets
+  their Keychain
+  ([Encrypting user data](https://developer.apple.com/documentation/cloudkit/encrypting-user-data)).
+  That they are end-to-end encrypted only with Advanced Data Protection is
+  an **assumption** from search results.
+- CloudKit private data counts against the user's iCloud storage
+  ([quotaExceeded](https://developer.apple.com/documentation/cloudkit/ckerror/code/quotaexceeded)).
+  OwnTerm's records are kilobytes.
+- Handoff needs `NSUserActivity` with `isEligibleForHandoff`, a payload
+  under 3 KB, and the same Apple Account on both devices; only the current
+  activity of a foreground app is offered
+  ([NSUserActivity](https://developer.apple.com/documentation/foundation/nsuseractivity),
+  [Implementing Handoff](https://developer.apple.com/documentation/foundation/implementing-handoff-in-your-app)).
+  Handoff is therefore a shortcut. The "Continue" list comes from synced
+  records and works when the iPhone is locked or elsewhere.
 - The Secure Enclave supports only NIST P-256 for signing keys, cannot import
   keys, and its stored representation works only on the same device
   ([Protecting keys with the Secure Enclave](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave),
   [Storing CryptoKit keys in the Keychain](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)).
-  A Secure Enclave key therefore never syncs. Each device has its own key and
-  the user authorises each on the server.
 - iOS 26 adds post-quantum Secure Enclave key types (ML-KEM, ML-DSA)
   ([SecureEnclave.MLKEM768](https://developer.apple.com/documentation/cryptokit/secureenclave/mlkem768)).
   SSH has no user-key type for them, so they are not used.
-- `kSecAttrSynchronizable` syncs Keychain items through iCloud Keychain
-  without CloudKit code, and cannot be combined with `ThisDeviceOnly`
-  ([kSecAttrSynchronizable](https://developer.apple.com/documentation/security/ksecattrsynchronizable)).
-- `.userPresence` accepts biometry or passcode and survives biometric
-  re-enrolment
-  ([userPresence](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/userpresence)).
-- `NSUbiquitousKeyValueStore` is limited to 1 MB and is not for sensitive data
+- `NSUbiquitousKeyValueStore` limits and the warning about personal data
   ([NSUbiquitousKeyValueStore](https://developer.apple.com/documentation/foundation/nsubiquitouskeyvaluestore)).
-- SwiftData with CloudKit forbids unique constraints and allows only additive
-  schema changes once in production
+- SwiftData with CloudKit constraints
   ([Syncing model data](https://developer.apple.com/documentation/swiftdata/syncing-model-data-across-a-persons-devices)).
 
 The Secure Enclave signature is raw `r || s`; SSH needs the two values
 encoded as integers inside the signature blob. This conversion is standard
 but is an **assumption** here until a test signs against a real `sshd`.
 
-**iCloud sync is not in v1.** Reasons: the most valuable items either cannot
-sync (Secure Enclave keys, Tailscale node state) or should not sync without
-careful design (known hosts: syncing a poisoned entry spreads it). What is
-left, the host list, is small, and the cost is conflict handling and a second
-test device matrix.
+The app fetches CloudKit changes when it comes to the foreground and does
+not declare the remote-notification background mode. That `CKSyncEngine`
+works acceptably with the push entitlement alone is an **assumption**; if it
+does not, the background mode is added, which is its documented purpose.
 
-To keep sync cheap to add later, every record has a UUID and a modification
-date from the start, and the stores sit behind protocols (section 6). The
-likely later design is the host list in `NSUbiquitousKeyValueStore` or
-CloudKit, and opt-in `kSecAttrSynchronizable` for software keys.
+Risks:
 
-Risks: a user who loses their device loses Secure Enclave keys by design.
-The app says so when the key is created and offers a software Ed25519 key as
-the exportable alternative. Fallback: none needed; these are all system
-facilities.
+- Sync bugs lose or duplicate data. Mitigation: local files stay the source
+  of truth, merge logic is pure and unit-tested, and deletes of keys need
+  confirmation.
+- A synced private key is exposed to any device in the user's iCloud
+  Keychain circle. Section 9 covers this.
+- Two stores can disagree briefly: a host record can arrive before its key.
+  The UI shows "waiting for key from iCloud" instead of failing.
+- Users with iCloud Keychain off get hosts but no keys on the second device.
+  The app detects missing keys and says why.
+
+Fallback: hosts and session records in `NSUbiquitousKeyValueStore`, with
+host names accepted as unencrypted metadata; secrets unchanged.
 
 ### 4.7 Minimum iOS version
 
@@ -512,8 +611,8 @@ of one must stay optional to keep that fallback open.
 | While an app is suspended the system may close its sockets; the advice is to close on background and reopen on foreground. | **verified** ([TN2277](https://developer.apple.com/library/archive/technotes/tn2277/_index.html)) |
 | `beginBackgroundTask` gives a short, finite time after backgrounding. OwnTerm uses it only to detach cleanly, never to stay connected. The usual figure of about 30 seconds is an **assumption**. | **verified** ([beginBackgroundTask](https://developer.apple.com/documentation/uikit/uiapplication/beginbackgroundtask(expirationhandler:))) |
 | `BGContinuedProcessingTask` (iOS 26) is for finite, user-started work with progress. It does not fit an idle SSH session and is not used. | **verified** ([Performing long-running tasks](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados)) |
-| App Review guideline 2.5.4 limits background modes to their intended purposes. OwnTerm declares no background modes. | **verified** ([guidelines](https://developer.apple.com/app-store/review/guidelines/)) |
-| Apps using standard encryption not provided by the OS (Go's crypto, WireGuard) must declare it, may need a yearly US self-classification report, and need a French declaration to distribute in France. | **verified** ([export compliance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption)) |
+| App Review guideline 2.5.4 limits background modes to their intended purposes. OwnTerm declares no background modes for connections. CloudKit sync is fetched in the foreground (section 4.6). | **verified** ([guidelines](https://developer.apple.com/app-store/review/guidelines/)) |
+| Apps using standard encryption not provided by the OS (Go's crypto, WireGuard) must declare it, may need a yearly US self-classification report, and need a French declaration to distribute in France. France is left out of the release (assumption A11), as is any other country or region that turns out to need extra filings. | **verified** ([export compliance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption)) |
 
 ## Appendix A: Spikes
 
@@ -620,3 +719,32 @@ Passwords appears after dismissal. Record the tap count.
 Fail: Passwords rejects non-URL websites, or the key icon is not offered for
 the field. Then the host editor's guidance changes to match what is accepted
 and the app's own Keychain save becomes the primary path.
+
+### S4. Resume on a second device through iCloud: not run
+
+Needs an iPhone and an iPad on the same Apple Account. Nothing about it is
+proven.
+
+Steps:
+
+1. Minimal app on both devices with the iCloud (CloudKit), Keychain and
+   push entitlements.
+2. On iPhone, write one synchronisable Keychain item and one CloudKit record
+   with an `encryptedValues` field through `CKSyncEngine`.
+3. On iPad, bring the app to the foreground and read both. Record the delay.
+4. Try to create a synchronisable Keychain item with `.userPresence` access
+   control; record whether it is accepted and whether it syncs.
+5. Repeat step 3 with iCloud Keychain turned off on the iPad, and with the
+   iPad signed out of iCloud.
+6. Remove the remote-notification background mode, keep the push
+   entitlement, and repeat step 3.
+7. Set a current `NSUserActivity` on iPhone; check that the iPad offers it,
+   and that it stops being offered when the iPhone app is backgrounded.
+
+Pass: both items arrive within 30 seconds of foregrounding the iPad on a
+good network; the off and signed-out cases fail cleanly with a detectable
+state; step 6 still syncs on foreground.
+
+Fail: Keychain items take minutes or never arrive. Then keys need another
+transfer path (for example a one-time QR code between devices) and the
+design in section 4.6 changes.
