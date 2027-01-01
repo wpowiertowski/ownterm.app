@@ -16,6 +16,7 @@ target, which so far only shows that it reaches the Go bridge.
 |---|---|
 | `Package.swift`, `Sources/`, `Tests/` | Swift modules, as laid out in section 5 of the plan |
 | `project.yml`, `OwnTerm.xcodeproj`, `OwnTermApp/` | The iOS app target. The project is generated from `project.yml` by XcodeGen and committed |
+| `Design/` | Source artwork, such as the app icon's SVG master |
 | `Bridge/` | Go module that will hold the Tailscale node and SSH client, built as a C archive |
 | `Sources/COwnTermBridge/include/ownterm_bridge.h` | The bridge's C API, written by hand |
 | `Tests/Servers/` | Containerised SSH servers for integration tests; see its README |
