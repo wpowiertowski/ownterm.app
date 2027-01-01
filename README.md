@@ -4,6 +4,7 @@ Native SSH client for iPhone and iPad with built-in Tailscale, tmux-backed sessi
 ## Documentation
 
 - [Architecture plan](docs/ARCHITECTURE.md)
+- [Building and distributing](docs/RELEASING.md): running on a device, Xcode Cloud, TestFlight
 
 ## Development
 
@@ -19,6 +20,7 @@ target, which so far only shows that it reaches the Go bridge.
 | `Sources/COwnTermBridge/include/ownterm_bridge.h` | The bridge's C API, written by hand |
 | `Tests/Servers/` | Containerised SSH servers for integration tests; see its README |
 | `scripts/` | Build and test entry points |
+| `ci_scripts/` | Scripts that Xcode Cloud runs; see [docs/RELEASING.md](docs/RELEASING.md) |
 
 ```sh
 swift test                  # pure Swift modules; needs only a Swift 6 toolchain
