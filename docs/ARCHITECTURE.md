@@ -29,12 +29,13 @@ A claim with no label is a design choice, not a statement of fact.
 6. [Key protocols](#6-key-protocols)
 7. [Connection state machine](#7-connection-state-machine)
 8. [Data flow](#8-data-flow)
+9. [Security model](#9-security-model)
+10. [Testing strategy](#10-testing-strategy)
 
 [Appendix A: Spikes](#appendix-a-spikes)
 
-Later sections are added by the pull requests stacked on this one: security
-model and testing strategy; v1 scope, milestones, risks and the
-summary.
+Later sections are added by the pull request stacked on this one: v1 scope,
+milestones, risks and the summary.
 
 ## 1. Goals
 
@@ -1002,6 +1003,164 @@ M3.
    something was copied.
 4. OSC 52 read requests are always refused. A remote program can never read
    the device clipboard.
+
+## 9. Security model
+
+### What is protected
+
+| Asset | Where it lives | Protection |
+|---|---|---|
+| SSH private keys (software) | Keychain | `WhenUnlockedThisDeviceOnly`; optional Face ID or passcode per use; never written to files, logs or the pasteboard except by explicit export |
+| SSH private keys (Secure Enclave) | Secure Enclave | Cannot be exported by anyone, including the app |
+| Saved passwords | Keychain | `WhenUnlockedThisDeviceOnly` with user presence |
+| Passwords in use | Memory | Held only until authentication ends, or for the process lifetime if the user declined to save and reconnects are needed; never logged |
+| Tailscale node key and state | Keychain | `AfterFirstUnlockThisDeviceOnly`; never synchronised |
+| Known host keys | App container file | File protection until first unlock; integrity matters more than secrecy |
+| Terminal contents and scrollback | Memory | Not written to disk in v1; hidden in the app switcher snapshot when the user enables the setting |
+| Host list | App container file | File protection until first unlock; included in device backups |
+
+### Trust boundaries
+
+- **The server** is trusted with the session but not with the device. It can
+  send arbitrary bytes to the terminal.
+- **The network** is untrusted. SSH provides confidentiality and integrity;
+  host key verification provides server identity.
+- **The tailnet** provides reachability and, for Tailscale SSH, identity.
+  Tailscale's coordination server distributes peer keys. OwnTerm places the
+  same trust in it as the official client does, no more.
+- **The Go bridge** runs in the app's process with the app's privileges. It
+  is trusted code, but it is given no secrets it does not need: private keys
+  stay in Swift and the bridge receives signatures.
+- **Other apps** share only the pasteboard with OwnTerm.
+
+### Threats and mitigations
+
+| # | Threat | Mitigation | Residual risk |
+|---|---|---|---|
+| T1 | Machine-in-the-middle on first connection | The fingerprint is shown and must be accepted. For tailnet hosts the prompt also shows the tailnet node name the address belongs to. | Users accept prompts without checking. Inherent to trust on first use. |
+| T2 | Machine-in-the-middle on a later connection | A changed key blocks the connection with no bypass in the prompt (section 7). Automatic reconnects never accept keys. | A user can still remove the stored key and accept the new one. |
+| T3 | Stolen unlocked device | Keys and saved passwords can require Face ID or passcode per use. Secure Enclave keys cannot be copied off. Optional app lock on launch. | An attacker with the passcode can use everything. tmux sessions may still be open on servers. |
+| T4 | Stolen locked device or backup extraction | All secrets are `ThisDeviceOnly` and do not migrate to backups or other devices. | Host names and user names are in backups. |
+| T5 | Malicious server output | The terminal engine is memory-safe Swift. OSC 52 writes follow a per-host policy with a size cap; OSC 52 reads are refused. Title and other reporting sequences that could echo attacker text back as input are disabled. | Engine bugs. A server can still fill the clipboard when the policy allows. |
+| T6 | Malicious pasteboard content | Multi-line or control-character pastes need confirmation when bracketed paste is off. Embedded bracketed-paste end markers are stripped. | A user confirms without reading. |
+| T7 | Password capture | Passwords are typed or filled into a system secure field, never into the terminal buffer. They are not logged and not kept after use unless saved. | A compromised server sees any password sent to it. Keys are preferred and the host editor says so. |
+| T8 | Key misuse through agent forwarding | Agent forwarding is not implemented in v1. | none |
+| T9 | Compromised jump host | Each hop's host key is verified separately and the inner connection is end-to-end encrypted through the hop. | The hop sees connection metadata. |
+| T10 | Tailnet node identity theft | Node state is in the Keychain, not in files. Key expiry is left enabled. Sign-out removes the state. | Anyone with the unlocked device is that node until it is removed in the admin console. |
+| T11 | Supply chain | Few dependencies, all pinned by version and checksum (`Package.resolved`, `go.sum`). The Go bridge is built from source in CI, not downloaded as a binary. Dependency updates are reviewed changes. | A malicious upstream release that passes review. |
+| T12 | Data leaving the device unexpectedly | No analytics, no crash reporting service, no OwnTerm server. Tailscale log upload is turned off (**assumption**, section 4.3). The only connections are the user's hosts and, when enabled, Tailscale's control and relay servers. | Tailscale's servers learn the device's IP address and when it is online, as with the official client. |
+| T13 | Stale tmux client left attached | Clean detach on background (section 7). | If the detach cannot complete, the client stays until the server's SSH timeout. |
+
+### Out of scope for the threat model
+
+A jailbroken or otherwise compromised device; a malicious tailnet
+administrator; a user who deliberately exports keys; attacks on tmux or sshd
+themselves.
+
+### Security-relevant defaults
+
+| Setting | Default |
+|---|---|
+| New key type | Secure Enclave P-256 |
+| Require Face ID to use a key | On for Secure Enclave keys, off for imported keys until the user enables it |
+| Unknown host key | Ask |
+| Changed host key | Block |
+| OSC 52 write | Allow, with on-screen notice |
+| OSC 52 read | Always refused; no setting |
+| Save password | Off; offered once after a successful login |
+| Agent forwarding | Not available |
+
+### Privacy and compliance
+
+- App Store privacy label: "Data Not Collected", which holds only while
+  assumption A7 and the log-upload switch hold.
+- Export compliance: the app uses standard encryption that the OS does not
+  provide (section 4.8). `ITSAppUsesNonExemptEncryption` is set accordingly
+  and the required documentation is filed before the first TestFlight build.
+- A licence notices screen lists every dependency, generated from
+  `Package.resolved` and `go.sum` at build time.
+
+## 10. Testing strategy
+
+### Layers
+
+| Layer | What it covers | Where it runs | Needs |
+|---|---|---|---|
+| Unit | `TmuxKit` parser (escapes, partial lines, interleaved replies and notifications), state machine transitions with fake transport and clock, reconnect policy, known-hosts logic, key and signature encoding, paste sanitising | Linux and macOS, `swift test` | nothing |
+| Bridge | Go bridge against a real `sshd`: every auth method, host key callback, jump host, keepalive, forced disconnect | Linux, `go test` with containers | Docker |
+| Integration | `SessionCore` + `TmuxKit` + bridge against containerised `sshd` and tmux: attach, history sync, reattach, lost session, no tmux, old tmux | Linux and macOS | Docker |
+| Terminal | Engine adapter: wrapped-line copy, OSC 52 delegate, bracketed paste, seeded history, against recorded byte streams | macOS, iOS simulator | Xcode |
+| UI | Launch, host editing, connect to a container, type, select, copy, paste; password sheet | iOS simulator, XCUITest | Xcode, Docker on the CI host |
+| Device | Suspend and resume, network switch, Tailscale, AutoFill, Secure Enclave, memory | Physical iPhone and iPad | manual checklist |
+
+### Containerised SSH and tmux servers
+
+Images are defined in the repository under `Tests/Servers/` and started with
+Docker Compose. Tests find them through environment variables, and skip with
+a clear message if the variables are absent.
+
+| Image | Purpose |
+|---|---|
+| `sshd-tmux-current` | Debian stable with current tmux; public key, password and keyboard-interactive auth enabled |
+| `sshd-tmux-3.2` | Ubuntu 22.04 with tmux 3.2a: the oldest version that gets control mode |
+| `sshd-tmux-old` | tmux below 3.2: must fall back to plain mode |
+| `sshd-no-tmux` | No tmux installed: must fall back to a plain shell |
+| `sshd-2fa` | PAM with a fixed one-time code, to exercise multi-prompt keyboard-interactive |
+| `sshd-rsa-only` | Accepts only RSA user keys with `rsa-sha2-*` |
+| `sshd-jump` + `sshd-inner` | Inner host reachable only through the jump host's network |
+
+Scenarios automated against these images:
+
+1. Connect, accept host key, authenticate with each method.
+2. Restart a container with a new host key; expect `HostKeyChanged` and no
+   connection.
+3. Attach in control mode; write 5,000 lines including wrapped, wide and
+   coloured text; compare the client's reconstructed buffer with
+   `capture-pane` output from the server.
+4. Kill the TCP connection from outside (`tcpkill`, or pausing the
+   container); expect reconnect and an identical screen.
+5. Kill the tmux server between connections; expect `SessionLost`.
+6. Flood output (`yes`) for 10 seconds; expect bounded memory and a
+   responsive command channel.
+7. Copy path: program emits OSC 52; expect a clipboard write request with the
+   right text. Paste path: bracketed and unbracketed targets.
+8. Jump host: connect to `sshd-inner`; expect two host key checks.
+
+The tmux spike in Appendix A is the seed for scenario 3.
+
+### Tailscale
+
+Automated: the bridge's tailnet code is tested on Linux against a
+self-hosted control server (Headscale) in a container, with two nodes, one of
+which runs `sshd`. This covers login state changes, dialling by MagicDNS
+name, key expiry (forced from the control server), and state store
+round-trips. That Headscale behaves like Tailscale's control plane for these
+cases is an **assumption**.
+
+Not automatable: iOS suspend and resume, real NAT traversal, and the
+interactive login sheet. These are on the device checklist.
+
+### Device checklist
+
+Run before each TestFlight build, on the oldest supported iPhone and one
+iPad:
+
+1. Spike S1's suspend cases (10 seconds, 5 minutes, 1 hour; Wi-Fi to
+   cellular), for a tailnet host and a public host.
+2. Spike S2's selection script.
+3. Spike S3's AutoFill steps.
+4. Secure Enclave key: generate, authorise on a server, connect, reconnect.
+5. Hardware keyboard: every shortcut in section 8, plus Ctrl, Option and
+   Esc behaviour in vim and a shell.
+6. Memory after one hour attached with Tailscale on.
+
+### Continuous integration
+
+GitHub Actions. A Linux job runs the unit, bridge and integration layers
+with Docker on every pull request. A macOS job builds the bridge xcframework
+and the app and runs the terminal and UI layers on a simulator. Device tests
+are manual. No CI exists in the repository yet; setting it up is part of
+milestone M0.
 
 ## Appendix A: Spikes
 
