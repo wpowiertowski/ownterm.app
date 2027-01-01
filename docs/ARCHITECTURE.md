@@ -9,7 +9,7 @@ and the order in which it will be built.
 
 ## Summary
 
-Recommended stack:
+The stack, with every choice approved by the project owner (section 13):
 
 | Area | Choice |
 |---|---|
@@ -20,10 +20,10 @@ Recommended stack:
 | tmux | Control mode on tmux 3.2 or later; plain `tmux new-session -A` on older tmux; plain shell with a warning when tmux is absent |
 | Passwords | Native secure-field sheet, filled by the user through the system AutoFill key; optional save to the app's Keychain. The app cannot read from or write to Apple Passwords. |
 | Keys | Ed25519 synced through iCloud Keychain by default; Secure Enclave P-256 as the "this device only" choice; imported RSA and ECDSA |
-| Storage and sync | iCloud sync in v1 (decided by the project owner): iCloud Keychain for keys, passwords and known hosts; local JSON files mirrored to the user's private CloudKit database for hosts, settings and session records. Tailscale node state stays on each device. |
+| Storage and sync | iCloud sync in v1: iCloud Keychain for keys, passwords and known hosts; local JSON files mirrored to the user's private CloudKit database for hosts, settings and session records. Tailscale node state stays on each device. |
 | Resume on another device | A "Continue" list built from synced session records, plus Handoff; the second device attaches to the same tmux session |
-| Availability | Countries that add requirements beyond the standard process are excluded, starting with France (decided by the project owner) |
-| Minimum OS | iOS 27.0 and iPadOS 27.0 (decided by the project owner) |
+| Availability | Countries that add requirements beyond the standard process are excluded, starting with France |
+| Minimum OS | iOS 27.0 and iPadOS 27.0 |
 
 What is proven and what is not:
 
@@ -1453,22 +1453,22 @@ Questions the plan cannot answer without a device or an outside party:
 8. How quickly and reliably do synchronisable Keychain items reach a second
    device, and can they carry access control? (S4)
 
-### Decisions already made by the project owner
+### Decisions made by the project owner
 
-- Minimum OS is iOS 27 and iPadOS 27 (section 4.7).
-- iCloud sync is in v1, so that a session started on iPhone can be resumed
-  on iPad (section 4.6).
-- Any country or region that adds requirements is dropped from the release
-  (assumption A11).
+All decisions this plan asked for are made. None is open.
 
-### Decisions needed from the project owner
+| Decision | Section |
+|---|---|
+| Go is accepted as a second language, with a project-owned bridge for SSH and Tailscale | 4.2, 4.3 |
+| tmux control mode is the primary integration, showing one pane at a time in v1 | 4.4 |
+| With sync on, new keys default to Ed25519 in iCloud Keychain; Secure Enclave is the "this device only" choice | 4.6 |
+| The app stays open source under MIT | assumption A1 |
+| Minimum OS is iOS 27 and iPadOS 27 | 4.7 |
+| iCloud sync is in v1, so that a session started on iPhone can be resumed on iPad | 4.6 |
+| Any country or region that adds requirements is dropped from the release | assumption A11 |
 
-| # | Decision | Recommended | What changes if not |
-|---|---|---|---|
-| D1 | Accept Go as a second language, with a project-owned bridge for SSH and Tailscale | Yes | Pure Swift means swift-nio-ssh (no RSA keys, no keyboard-interactive) or a C library, plus libtailscale as shipped with node state in files |
-| D2 | tmux control mode as the primary integration, showing one pane at a time in v1 | Yes | Plain mode only: much less code, but no native selection into scrollback |
-| D3 | With sync on, new keys default to Ed25519 in iCloud Keychain instead of the Secure Enclave | Yes | Keeping Secure Enclave as the default means each device needs its own key authorised on every server before it can resume a session |
-| D4 | Confirm the app stays open source under MIT (assumption A1) | Confirm | A closed-source app changes nothing technically |
+These settle direction, not feasibility. The fallbacks in section 4 still
+apply if milestones M1, M2 or M5 disprove a choice.
 
 ## Appendix A: Spikes
 
