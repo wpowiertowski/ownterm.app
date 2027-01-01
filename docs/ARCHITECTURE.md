@@ -25,11 +25,15 @@ A claim with no label is a design choice, not a statement of fact.
 2. [Constraints](#2-constraints)
 3. [Assumptions](#3-assumptions)
 4. [Technical decisions](#4-technical-decisions)
+5. [Module structure](#5-module-structure)
+6. [Key protocols](#6-key-protocols)
+7. [Connection state machine](#7-connection-state-machine)
+8. [Data flow](#8-data-flow)
 
 [Appendix A: Spikes](#appendix-a-spikes)
 
-Later sections are added by the pull requests stacked on this one: module
-structure, protocols, state machine and data flow; security model and testing strategy; v1 scope, milestones, risks and the
+Later sections are added by the pull requests stacked on this one: security
+model and testing strategy; v1 scope, milestones, risks and the
 summary.
 
 ## 1. Goals
@@ -614,6 +618,390 @@ of one must stay optional to keep that fallback open.
 | `BGContinuedProcessingTask` (iOS 26) is for finite, user-started work with progress. It does not fit an idle SSH session and is not used. | **verified** ([Performing long-running tasks](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados)) |
 | App Review guideline 2.5.4 limits background modes to their intended purposes. OwnTerm declares no background modes for connections. CloudKit sync is fetched in the foreground (section 4.6). | **verified** ([guidelines](https://developer.apple.com/app-store/review/guidelines/)) |
 | Apps using standard encryption not provided by the OS (Go's crypto, WireGuard) must declare it, may need a yearly US self-classification report, and need a French declaration to distribute in France. France is left out of the release (assumption A11), as is any other country or region that turns out to need extra filings. | **verified** ([export compliance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption)) |
+
+## 5. Module structure
+
+The app is one Xcode app target plus local Swift packages, and one Go module
+built into an xcframework. Dependencies point inward: UI depends on session
+logic, session logic depends on protocols, and only adapter modules import
+third-party code.
+
+| Module | Language | Contains | May import |
+|---|---|---|---|
+| `OwnTermApp` | Swift, SwiftUI | App entry, composition root, scene lifecycle, host list, settings, password and host-key sheets | every module below |
+| `TerminalUI` | Swift, UIKit | Terminal view wrapper, selection and edit menu, keyboard accessory, hardware shortcuts; the SwiftTerm adapter | `Core`, SwiftTerm |
+| `SessionCore` | Swift | Connection state machine, reconnect policy, tmux attach logic, choice of terminal backend | `Core`, `TmuxKit` |
+| `TmuxKit` | Swift, Foundation only | Control-mode parser, command queue, pane model | `Core` |
+| `BridgeKit` | Swift | Implementations of the transport and SSH protocols on top of the Go bridge's C API | `Core`, `OwnTermBridge` |
+| `CredentialKit` | Swift | Keychain access (device-only and iCloud Keychain items), Secure Enclave keys, known-hosts store, saved passwords, Tailscale state store | `Core`, Security, CryptoKit |
+| `Storage` | Swift, Foundation only | Host list, settings and session records as JSON files; record merge rules | `Core` |
+| `SyncKit` | Swift | `CKSyncEngine` adapter that mirrors `Storage` records to the user's private CloudKit database; account state; Handoff activity | `Core`, `Storage`, CloudKit |
+| `Core` | Swift, Foundation only | Value types (`Host`, `Endpoint`, `TerminalSize`, errors) and all protocols in section 6 | nothing |
+| `OwnTermBridge` | Go, C header | `tsnet` node, `x/crypto/ssh` client, callbacks to Swift | tailscale.com, golang.org/x/crypto |
+
+```mermaid
+graph TD
+    App[OwnTermApp<br/>SwiftUI] --> TerminalUI
+    App --> SessionCore
+    App --> BridgeKit
+    App --> CredentialKit
+    App --> Storage
+    App --> SyncKit
+    SyncKit --> Storage
+    SyncKit --> Core
+    SyncKit --> CloudKit[(CloudKit)]
+    TerminalUI --> Core
+    TerminalUI --> SwiftTerm[(SwiftTerm)]
+    SessionCore --> TmuxKit
+    SessionCore --> Core
+    TmuxKit --> Core
+    BridgeKit --> Core
+    BridgeKit --> Bridge[OwnTermBridge<br/>Go xcframework]
+    Bridge --> Tsnet[(tsnet)]
+    Bridge --> GoSSH[(x/crypto/ssh)]
+    CredentialKit --> Core
+    Storage --> Core
+```
+
+Rules:
+
+- `SessionCore` and `TmuxKit` never import UIKit, SwiftTerm or the bridge.
+  They build and test on Linux and macOS, which is what makes the container
+  tests in section 10 possible.
+- Only `OwnTermApp` knows concrete types. It constructs the adapters and
+  passes them to `SessionCore` as protocol values.
+- Replacing SwiftTerm touches `TerminalUI` only. Replacing the Go SSH client
+  or the Tailscale embedding touches `BridgeKit` and `OwnTermBridge` only.
+- `Storage` owns the records and the merge rules and knows nothing about
+  CloudKit. `SyncKit` only moves records. The app works with `SyncKit`
+  absent, which is also how tests run.
+- The Go bridge holds no policy. It does not decide whether a host key is
+  trusted, which credential to use, or when to reconnect. It asks Swift.
+
+## 6. Key protocols
+
+Sketches, not final signatures. All live in `Core`.
+
+### Transport
+
+In the recommended design the byte stream stays inside the Go bridge, so the
+Swift-side transport is about readiness and routing, not reading and
+writing.
+
+```swift
+/// A way of reaching hosts: the device's own network, or the embedded tailnet node.
+public protocol Transport: Sendable {
+    var kind: TransportKind { get }                       // .direct, .tailnet
+    var status: AsyncStream<TransportStatus> { get }      // .stopped, .starting, .ready,
+                                                          // .needsLogin(URL?), .failed(Error)
+    /// Returns when a dial can be attempted. Throws `.needsLogin` rather than waiting for the user.
+    func prepare() async throws
+    /// Called on foreground and on network path changes.
+    func refresh() async
+}
+
+/// Extra controls for the tailnet transport.
+public protocol TailnetNode: Transport {
+    func startLogin() async throws -> URL                 // auth URL to present
+    func logout() async
+    var identity: TailnetIdentity? { get async }          // tailnet name, node name, key expiry
+}
+```
+
+### SSH session
+
+```swift
+public protocol SSHConnector: Sendable {
+    /// Connects and authenticates. `route` lists jump hosts, outermost first.
+    func connect(to endpoint: Endpoint,
+                 route: [Endpoint],
+                 over transport: any Transport,
+                 auth: any SSHAuthDelegate) async throws -> any SSHSession
+}
+
+/// Every decision the SSH layer cannot make alone.
+public protocol SSHAuthDelegate: Sendable {
+    func verify(hostKey: HostKey, for endpoint: Endpoint) async -> HostKeyDecision   // .accept, .reject
+    func nextAttempt(for endpoint: Endpoint, user: String,
+                     offered: Set<AuthMethod>, failed: [AuthMethod]) async -> AuthAttempt?
+                     // .none, .publicKey(any SigningKey), .password(String), .interactive
+    func answer(_ challenge: InteractiveChallenge) async -> [String]?
+    func show(banner: String, for endpoint: Endpoint) async
+}
+
+public protocol SSHSession: Sendable {
+    func run(_ command: String) async throws -> CommandResult           // exec, collect output
+    func open(_ request: ChannelRequest) async throws -> any SSHChannel // .shell(pty), .exec(command, pty?)
+    func ping(timeout: Duration) async -> Bool                          // liveness probe
+    var disconnected: AsyncStream<DisconnectReason> { get }
+    func close() async
+}
+
+public protocol SSHChannel: Sendable {
+    var output: AsyncThrowingStream<Data, Error> { get }
+    func write(_ data: Data) async throws
+    func resize(_ size: TerminalSize) async throws
+    func close() async
+}
+```
+
+### Terminal
+
+Two protocols: the engine that interprets bytes and draws, and the backend
+that a terminal is connected to. The backend hides whether bytes come from a
+tmux control-mode pane or from a raw PTY channel.
+
+```swift
+@MainActor
+public protocol TerminalEngine: AnyObject {
+    var size: TerminalSize { get }
+    func feed(_ bytes: Data)                              // output from the backend
+    func seedHistory(_ lines: Data)                       // on control-mode attach
+    func reset()
+    var selectedText: String? { get }                     // wrapped lines already joined
+    var delegate: (any TerminalEngineDelegate)? { get set }
+}
+
+@MainActor
+public protocol TerminalEngineDelegate: AnyObject {
+    func terminal(_ t: any TerminalEngine, send bytes: Data)          // encoded keys, replies
+    func terminal(_ t: any TerminalEngine, resizedTo size: TerminalSize)
+    func terminal(_ t: any TerminalEngine, requestsClipboardWrite text: String)  // OSC 52
+    func terminal(_ t: any TerminalEngine, titleChanged title: String)
+}
+
+public protocol TerminalBackend: Sendable {
+    var output: AsyncThrowingStream<BackendEvent, Error> { get }   // .bytes, .history, .reset, .ended
+    func send(_ bytes: Data) async throws
+    func paste(_ text: String) async throws                        // backend applies bracketed paste
+    func resize(_ size: TerminalSize) async throws
+}
+```
+
+`SessionCore` provides three backends: `TmuxPaneBackend` (control mode),
+`PTYBackend` wrapping plain tmux, and `PTYBackend` wrapping a login shell.
+
+### Credentials
+
+```swift
+public protocol SigningKey: Sendable {
+    var publicKey: SSHPublicKey { get }                   // type and blob, for authorized_keys
+    func sign(_ data: Data) async throws -> Data          // may trigger Face ID
+}
+
+public protocol KeyStore: Sendable {
+    func keys() async throws -> [KeyDescriptor]
+    func generate(_ kind: KeyKind, scope: SecretScope, label: String) async throws -> KeyDescriptor
+                                                          // .secureEnclaveP256 is thisDevice only
+    func importOpenSSH(_ pem: Data, passphrase: String?, label: String) async throws -> KeyDescriptor
+    func signingKey(_ id: KeyID) async throws -> any SigningKey
+    func delete(_ id: KeyID) async throws
+}
+
+public protocol PasswordStore: Sendable {
+    func password(for endpoint: Endpoint, user: String) async throws -> String?   // Face ID
+    func save(_ password: String, for endpoint: Endpoint, user: String) async throws
+    func delete(for endpoint: Endpoint, user: String) async throws
+}
+
+public protocol KnownHostsStore: Sendable {
+    func check(_ key: HostKey, for endpoint: Endpoint) async -> KnownHostResult   // .match, .unknown, .mismatch(known)
+    func trust(_ key: HostKey, for endpoint: Endpoint) async throws
+    func forget(_ endpoint: Endpoint) async throws
+}
+
+/// Where a secret is kept. Chosen per key; passwords and known hosts follow the sync setting.
+public enum SecretScope: Sendable { case thisDevice, allDevices }   // allDevices = iCloud Keychain
+
+/// Shown to the user; implemented in the app layer. The only way a password typed or
+/// AutoFilled by the user reaches the SSH layer.
+@MainActor
+public protocol CredentialPrompter: AnyObject {
+    func askPassword(for endpoint: Endpoint, user: String, reason: PromptReason) async -> PasswordEntry?
+    func ask(_ challenge: InteractiveChallenge) async -> [String]?
+    func confirmNewHostKey(_ key: HostKey, for endpoint: Endpoint) async -> Bool
+    func reportChangedHostKey(_ key: HostKey, known: HostKey, for endpoint: Endpoint) async
+}
+```
+
+### Sync
+
+```swift
+/// A record that can be merged. Implemented by Host, Settings and SessionRecord.
+public protocol SyncableRecord: Codable, Sendable, Identifiable where ID == UUID {
+    var modified: Date { get }
+    var deleted: Bool { get }                             // tombstone
+}
+
+/// Local source of truth. Pure logic; no CloudKit.
+public protocol RecordStore: Sendable {
+    func all<R: SyncableRecord>(_ type: R.Type) async throws -> [R]
+    func save<R: SyncableRecord>(_ record: R) async throws
+    /// Applies a record from another device. Later `modified` wins.
+    func merge<R: SyncableRecord>(remote record: R) async throws -> MergeOutcome
+    var changes: AsyncStream<RecordChange> { get }        // local edits, for the sync engine to upload
+}
+
+public protocol SyncEngine: Sendable {
+    var status: AsyncStream<SyncStatus> { get }           // .off, .noAccount, .keychainOff, .syncing, .idle(Date), .failed
+    func setEnabled(_ on: Bool) async
+    func fetchNow() async                                 // called on foreground
+}
+
+/// Sessions the user could continue, from this and other devices.
+public protocol SessionDirectory: Sendable {
+    func noteAttached(host: UUID, tmuxSession: String) async
+    func noteDetached(host: UUID, tmuxSession: String) async
+    var resumable: AsyncStream<[SessionRecord]> { get }   // newest first, other devices included
+}
+```
+
+## 7. Connection state machine
+
+One state machine per open session, owned by `SessionCore`. It is the only
+place that reacts to lifecycle and network events.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> PreparingTransport: user opens host
+
+    PreparingTransport --> TailnetLogin: tailnet node needs login
+    TailnetLogin --> PreparingTransport: login completed
+    TailnetLogin --> Idle: user cancels
+    PreparingTransport --> Connecting: transport ready
+    PreparingTransport --> WaitingForNetwork: no network path
+
+    Connecting --> CheckingHostKey: key exchange done
+    Connecting --> Backoff: timeout or refused
+    CheckingHostKey --> Authenticating: key known, or user accepts new key
+    CheckingHostKey --> HostKeyChanged: key differs from stored key
+    CheckingHostKey --> Idle: user rejects new key
+    HostKeyChanged --> Idle: user dismisses
+
+    Authenticating --> Authenticating: prompt answered, next method
+    Authenticating --> ProbingServer: success
+    Authenticating --> Idle: user cancels or methods exhausted
+
+    ProbingServer --> Attaching: tmux found
+    ProbingServer --> Attached: no tmux, plain shell
+    Attaching --> Attached: pane synchronised
+    Attaching --> SessionLost: reattach and session is gone
+
+    Attached --> Detaching: app backgrounded past grace period
+    Detaching --> Suspended: detached and closed
+    Attached --> Verifying: foreground, or network path changed
+    Verifying --> Attached: ping answered
+    Verifying --> PreparingTransport: ping timed out
+    Attached --> PreparingTransport: socket error
+    Attached --> Ended: shell or tmux session exits
+
+    Suspended --> PreparingTransport: app foregrounded
+    Backoff --> PreparingTransport: delay elapsed, or user retries
+    WaitingForNetwork --> PreparingTransport: network path available
+
+    SessionLost --> Attaching: user starts a new session
+    SessionLost --> Idle: user closes
+    Ended --> [*]
+```
+
+How each required situation is handled:
+
+| Situation | Handling |
+|---|---|
+| Background | After a grace period of about 3 seconds in the background, the app takes a background task assertion, detaches the tmux client cleanly, closes the SSH connection, and ends the assertion. A clean detach avoids leaving a stale client on the server. A quick app switch inside the grace period changes nothing. The terminal view keeps its contents for display. |
+| Foreground | From `Suspended`: reconnect immediately, with no prompt. The last screen stays visible and dimmed until the pane is synchronised. From `Attached` (the grace period did not elapse, or the detach did not finish): the transport is refreshed and the session is pinged with a 2 second timeout. |
+| Network change | `NWPathMonitor` reports the change. The transport is refreshed (the tailnet node rebinds). The session is pinged. If the ping fails the machine reconnects. With no path at all it waits in `WaitingForNetwork` without consuming retries. |
+| Dead socket | A read or write error, or a failed ping, moves to `PreparingTransport`. Retries use backoff: immediately, 1 s, 2 s, 5 s, then every 10 s while the session is on screen. |
+| Expired Tailscale login | The transport reports `needsLogin`. The machine enters `TailnetLogin`, the app presents the sign-in sheet, and on completion the connection continues to the same host. Key expiry within 14 days shows a warning in the host list beforehand. |
+| Changed host key | `HostKeyChanged` is terminal for the attempt. The app shows both fingerprints and does not offer "connect anyway". The only way forward is for the user to remove the stored key in the host's settings, then connect again and accept the new key as a first-time key. Automatic reconnects never accept or replace a key. |
+| Missing tmux session | On a reattach the app first runs `tmux has-session`. If the session is gone (for example the server rebooted) it enters `SessionLost`: the old screen and scrollback remain readable and copyable, and the user chooses to start a new session or close. The app does not silently create a fresh session in place of a lost one. On a first connection, `new-session -A` creates it. |
+| tmux not installed | `ProbingServer` goes straight to `Attached` with a plain shell and the notice from section 4.4. On reconnect the user gets a new shell and a visible marker in the scrollback. |
+| Resume from another device | Not a separate path. Tapping a session under "Continue", or accepting a Handoff, opens the host with that tmux session name and runs the same machine from `Idle`. If the session no longer exists on the server the result is `SessionLost` with nothing to show, and the stale record is removed. |
+| Session attached on two devices | Allowed. tmux serves both clients. The app takes no lock and shows no warning in v1; the window follows the size of the client used most recently (**assumption** about tmux's default `window-size`). |
+| Authentication on reconnect | Keys are reused. A Secure Enclave or protected key may show Face ID once per reconnect. A password saved in the app's Keychain is read with Face ID. A password that was typed and not saved is kept in memory for the life of the process only, so a reconnect after the app was terminated asks again. |
+
+All of this is design. How iOS and tsnet actually behave at these edges is
+covered by the **assumptions** in sections 4.3 and 4.8 and proven in M1 and
+M3.
+
+## 8. Data flow
+
+### Keystrokes
+
+1. Software keyboard text, the accessory bar (Esc, Ctrl, Tab, arrows), or a
+   hardware key event arrives at the terminal view in `TerminalUI`.
+2. App shortcuts are taken first: Cmd-C copy, Cmd-V paste, Cmd-T new tmux
+   window, Cmd-W close, Cmd-1 to Cmd-9 switch window, Cmd-plus and Cmd-minus
+   font size, Cmd-F find. Everything else, including all Ctrl and Option
+   combinations, goes to the terminal.
+3. The engine encodes the key for the terminal's current modes (application
+   cursor keys, Kitty keyboard protocol if requested) and hands bytes to its
+   delegate.
+4. `SessionCore` passes the bytes to the current `TerminalBackend`.
+   - Control mode: the bytes become a `send-keys` command for the pane, hex
+     encoded, on the control channel. The `-H` hex form of `send-keys` is an
+     **assumption** to confirm in M2.
+   - PTY: the bytes are written to the SSH channel unchanged.
+5. `BridgeKit` calls the Go bridge, which writes to the SSH channel. The SSH
+   connection runs over TCP, either from the device's network stack or from
+   the tailnet node's userspace stack.
+
+### Output
+
+1. The Go bridge reads from the SSH channel and calls Swift with a buffer.
+   Reads are coalesced: at most one callback per 4 ms or 64 KB, whichever
+   comes first.
+2. Control mode: `TmuxKit` splits lines, matches command replies, decodes the
+   octal escapes of `%output`, and emits bytes for the pane. PTY: bytes pass
+   through.
+3. `SessionCore` delivers bytes to the engine on the main actor. The engine
+   updates its grid and scrollback and marks dirty rows.
+4. The view redraws dirty rows on the next display frame.
+5. Backpressure: in control mode, tmux's `pause-after` bounds how far the
+   client can fall behind. In PTY mode the bridge stops reading from the
+   channel while Swift's queue is above a limit, which closes the SSH window.
+
+### Copy
+
+1. Long press starts a selection; drag handles extend it. Dragging past the
+   top or bottom edge scrolls the local scrollback. With a hardware keyboard
+   and pointer, click-drag and Shift-click work as in other iPad apps.
+2. The selection lives in the engine's buffer. In control mode and for plain
+   shells that buffer includes scrollback. In plain tmux mode it is the
+   visible screen only, and the app says so when the user drags to the top.
+3. Copy asks the engine for the selected text. Rows with the wrap flag are
+   joined without a line break; trailing spaces are trimmed.
+4. The text is written to `UIPasteboard.general`.
+
+### Paste
+
+1. Cmd-V, the edit menu, or the accessory bar's paste button reads
+   `UIPasteboard.general`. The system shows its own paste permission prompt
+   where applicable; the app uses the system paste control where it can to
+   avoid it.
+2. If the text contains a newline or control characters and bracketed paste
+   is not active in the target, the app shows a preview and asks for
+   confirmation.
+3. `TerminalBackend.paste` delivers it.
+   - Control mode: the text is loaded into a tmux buffer and pasted with
+     `paste-buffer -p`, so tmux adds bracketed-paste markers only if the
+     program in the pane asked for them (**assumption**, M2).
+   - PTY: the engine wraps the text in bracketed-paste markers if the mode is
+     set, with any embedded end marker removed.
+
+### OSC 52
+
+1. A program on the server emits OSC 52 with base64 text.
+2. Control mode and plain shells: the sequence reaches the engine unchanged
+   (**tested** for control mode, S2). Plain tmux: tmux forwards it only when
+   `set-clipboard` is `on` (**tested**).
+3. The engine reports a clipboard write to its delegate. `SessionCore`
+   applies the host's policy: allow, ask each time, or deny. The default is
+   allow for writes up to 1 MB, with a brief on-screen confirmation that
+   something was copied.
+4. OSC 52 read requests are always refused. A remote program can never read
+   the device clipboard.
 
 ## Appendix A: Spikes
 
