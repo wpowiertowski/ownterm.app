@@ -633,8 +633,9 @@ third-party code.
 | `SessionCore` | Swift | Connection state machine, reconnect policy, tmux attach logic, choice of terminal backend | `Core`, `TmuxKit` |
 | `TmuxKit` | Swift, Foundation only | Control-mode parser, command queue, pane model | `Core` |
 | `BridgeKit` | Swift | Implementations of the transport and SSH protocols on top of the Go bridge's C API | `Core`, `OwnTermBridge` |
-| `CredentialKit` | Swift | Keychain access, Secure Enclave keys, known-hosts store, saved passwords, Tailscale state store | `Core`, Security, CryptoKit |
-| `Storage` | Swift | Host list and settings as JSON files | `Core` |
+| `CredentialKit` | Swift | Keychain access (device-only and iCloud Keychain items), Secure Enclave keys, known-hosts store, saved passwords, Tailscale state store | `Core`, Security, CryptoKit |
+| `Storage` | Swift, Foundation only | Host list, settings and session records as JSON files; record merge rules | `Core` |
+| `SyncKit` | Swift | `CKSyncEngine` adapter that mirrors `Storage` records to the user's private CloudKit database; account state; Handoff activity | `Core`, `Storage`, CloudKit |
 | `Core` | Swift, Foundation only | Value types (`Host`, `Endpoint`, `TerminalSize`, errors) and all protocols in section 6 | nothing |
 | `OwnTermBridge` | Go, C header | `tsnet` node, `x/crypto/ssh` client, callbacks to Swift | tailscale.com, golang.org/x/crypto |
 
@@ -645,6 +646,10 @@ graph TD
     App --> BridgeKit
     App --> CredentialKit
     App --> Storage
+    App --> SyncKit
+    SyncKit --> Storage
+    SyncKit --> Core
+    SyncKit --> CloudKit[(CloudKit)]
     TerminalUI --> Core
     TerminalUI --> SwiftTerm[(SwiftTerm)]
     SessionCore --> TmuxKit
@@ -667,6 +672,9 @@ Rules:
   passes them to `SessionCore` as protocol values.
 - Replacing SwiftTerm touches `TerminalUI` only. Replacing the Go SSH client
   or the Tailscale embedding touches `BridgeKit` and `OwnTermBridge` only.
+- `Storage` owns the records and the merge rules and knows nothing about
+  CloudKit. `SyncKit` only moves records. The app works with `SyncKit`
+  absent, which is also how tests run.
 - The Go bridge holds no policy. It does not decide whether a host key is
   trusted, which credential to use, or when to reconnect. It asks Swift.
 
@@ -783,7 +791,8 @@ public protocol SigningKey: Sendable {
 
 public protocol KeyStore: Sendable {
     func keys() async throws -> [KeyDescriptor]
-    func generate(_ kind: KeyKind, label: String) async throws -> KeyDescriptor   // .secureEnclaveP256, .ed25519
+    func generate(_ kind: KeyKind, scope: SecretScope, label: String) async throws -> KeyDescriptor
+                                                          // .secureEnclaveP256 is thisDevice only
     func importOpenSSH(_ pem: Data, passphrase: String?, label: String) async throws -> KeyDescriptor
     func signingKey(_ id: KeyID) async throws -> any SigningKey
     func delete(_ id: KeyID) async throws
@@ -801,6 +810,9 @@ public protocol KnownHostsStore: Sendable {
     func forget(_ endpoint: Endpoint) async throws
 }
 
+/// Where a secret is kept. Chosen per key; passwords and known hosts follow the sync setting.
+public enum SecretScope: Sendable { case thisDevice, allDevices }   // allDevices = iCloud Keychain
+
 /// Shown to the user; implemented in the app layer. The only way a password typed or
 /// AutoFilled by the user reaches the SSH layer.
 @MainActor
@@ -809,6 +821,38 @@ public protocol CredentialPrompter: AnyObject {
     func ask(_ challenge: InteractiveChallenge) async -> [String]?
     func confirmNewHostKey(_ key: HostKey, for endpoint: Endpoint) async -> Bool
     func reportChangedHostKey(_ key: HostKey, known: HostKey, for endpoint: Endpoint) async
+}
+```
+
+### Sync
+
+```swift
+/// A record that can be merged. Implemented by Host, Settings and SessionRecord.
+public protocol SyncableRecord: Codable, Sendable, Identifiable where ID == UUID {
+    var modified: Date { get }
+    var deleted: Bool { get }                             // tombstone
+}
+
+/// Local source of truth. Pure logic; no CloudKit.
+public protocol RecordStore: Sendable {
+    func all<R: SyncableRecord>(_ type: R.Type) async throws -> [R]
+    func save<R: SyncableRecord>(_ record: R) async throws
+    /// Applies a record from another device. Later `modified` wins.
+    func merge<R: SyncableRecord>(remote record: R) async throws -> MergeOutcome
+    var changes: AsyncStream<RecordChange> { get }        // local edits, for the sync engine to upload
+}
+
+public protocol SyncEngine: Sendable {
+    var status: AsyncStream<SyncStatus> { get }           // .off, .noAccount, .keychainOff, .syncing, .idle(Date), .failed
+    func setEnabled(_ on: Bool) async
+    func fetchNow() async                                 // called on foreground
+}
+
+/// Sessions the user could continue, from this and other devices.
+public protocol SessionDirectory: Sendable {
+    func noteAttached(host: UUID, tmuxSession: String) async
+    func noteDetached(host: UUID, tmuxSession: String) async
+    var resumable: AsyncStream<[SessionRecord]> { get }   // newest first, other devices included
 }
 ```
 
@@ -873,6 +917,8 @@ How each required situation is handled:
 | Changed host key | `HostKeyChanged` is terminal for the attempt. The app shows both fingerprints and does not offer "connect anyway". The only way forward is for the user to remove the stored key in the host's settings, then connect again and accept the new key as a first-time key. Automatic reconnects never accept or replace a key. |
 | Missing tmux session | On a reattach the app first runs `tmux has-session`. If the session is gone (for example the server rebooted) it enters `SessionLost`: the old screen and scrollback remain readable and copyable, and the user chooses to start a new session or close. The app does not silently create a fresh session in place of a lost one. On a first connection, `new-session -A` creates it. |
 | tmux not installed | `ProbingServer` goes straight to `Attached` with a plain shell and the notice from section 4.4. On reconnect the user gets a new shell and a visible marker in the scrollback. |
+| Resume from another device | Not a separate path. Tapping a session under "Continue", or accepting a Handoff, opens the host with that tmux session name and runs the same machine from `Idle`. If the session no longer exists on the server the result is `SessionLost` with nothing to show, and the stale record is removed. |
+| Session attached on two devices | Allowed. tmux serves both clients. The app takes no lock and shows no warning in v1; the window follows the size of the client used most recently (**assumption** about tmux's default `window-size`). |
 | Authentication on reconnect | Keys are reused. A Secure Enclave or protected key may show Face ID once per reconnect. A password saved in the app's Keychain is read with Face ID. A password that was typed and not saved is kept in memory for the life of the process only, so a reconnect after the app was terminated asks again. |
 
 All of this is design. How iOS and tsnet actually behave at these edges is
