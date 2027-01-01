@@ -75,7 +75,7 @@ is wrong, the section it affects is named so the impact is easy to find.
 
 | # | Assumption | Affects |
 |---|---|---|
-| A1 | The app is open source under the MIT licence, as the repository's `LICENSE` file says. Dependencies must be compatible with that as well as with the App Store. | Dependency choices |
+| A1 | The app is open source under the MIT licence, as the repository's `LICENSE` file says. Confirmed by the project owner. Dependencies must be compatible with that as well as with the App Store. | Dependency choices |
 | A2 | v1 ships on the App Store for iPhone and iPad only. Mac Catalyst and visionOS are not targets. | Minimum OS, UI structure |
 | A3 | The user controls the servers they connect to and can install tmux on them. Hosts without tmux must still work, with no persistence. | tmux integration |
 | A4 | Tailnets use Tailscale's hosted control plane. A custom control URL (Headscale) is a setting that costs little to add but is not tested in v1. | Tailscale embedding |
