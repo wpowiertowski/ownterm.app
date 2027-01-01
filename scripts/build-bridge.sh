@@ -21,9 +21,13 @@ lib=libowntermbridge.a
 # Lowest iOS the archive itself supports. The app's own deployment target is higher.
 ios_min="${OWNTERM_BRIDGE_IOS_MIN:-17.0}"
 
+# Tailscale features left out of every build. ts_omit_logtail removes the code that uploads
+# node logs to Tailscale, which OwnTerm must not do (docs/ARCHITECTURE.md, threat T12).
+tags="${OWNTERM_BRIDGE_TAGS-ts_omit_logtail}"
+
 build() { # build <output> [go build flags...]
   local output="$1"; shift
-  (cd "$root/Bridge" && CGO_ENABLED=1 go build -trimpath -buildmode=c-archive "$@" -o "$output" ./cabi)
+  (cd "$root/Bridge" && CGO_ENABLED=1 go build -trimpath -buildmode=c-archive -tags "$tags" "$@" -o "$output" ./cabi)
 }
 
 # Fails if a function declared in both the hand-written header and the header cgo generated
@@ -44,7 +48,7 @@ build_ios() { # build_ios <sdk> <goarch> <clang target> <output>
     CC="$(xcrun --sdk "$sdk" --find clang)" \
     CGO_CFLAGS="-g -O2 -isysroot $sdkroot -target $target" \
     CGO_LDFLAGS="-isysroot $sdkroot -target $target" \
-    build "$output" -tags ios -ldflags=-w
+    build "$output" -ldflags=-w
   rm -f "${output%.a}.h"
 }
 
@@ -52,6 +56,9 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum 
 
 case "${1:-host}" in
   host)
+    # Match the package's macOS floor (Package.swift), or the linker warns about every
+    # object in the archive.
+    if [ "$(uname)" = Darwin ]; then export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"; fi
     staging="$out/host-staging"
     rm -rf "$staging"
     mkdir -p "$staging"

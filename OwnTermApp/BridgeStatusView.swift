@@ -1,13 +1,14 @@
 import BridgeKit
 import SwiftUI
 
-/// First screen of milestone M1: shows that this build reaches the Go bridge on the device.
-/// It is replaced by the host list in milestone M6.
+/// First screen of milestone M1: shows that this build reaches the Go bridge on the device,
+/// and leads to the spikes. It is replaced by the host list in milestone M6.
 struct BridgeStatusView: View {
     private let status = BridgeStatus.read()
+    @State private var path = Spike.launchPath
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section("Go bridge") {
                     LabeledContent("Version", value: status.version)
@@ -23,8 +24,22 @@ struct BridgeStatusView: View {
                 Section("App") {
                     LabeledContent("Version", value: status.appVersion)
                 }
+                Section {
+                    NavigationLink("S1: Tailscale node", value: Spike.tailnet)
+                    NavigationLink("S3: Password AutoFill", value: Spike.passwordSheet)
+                } header: {
+                    Text("Spikes")
+                } footer: {
+                    Text("Experiments that settle the open questions of the architecture plan on a real device.")
+                }
             }
             .navigationTitle("OwnTerm")
+            .navigationDestination(for: Spike.self) { spike in
+                switch spike {
+                case .tailnet: TailnetSpikeView()
+                case .passwordSheet: PasswordSheetSpikeView()
+                }
+            }
         }
     }
 }
@@ -55,5 +70,16 @@ struct BridgeStatus {
             abiText: abiText,
             appVersion: "\(short) (\(build))"
         )
+    }
+}
+
+/// The spike screens. The launch argument `-spike s1` or `-spike s3` opens one directly,
+/// which is how a screen is reached without taps when the app is started from a script.
+enum Spike: String, Hashable {
+    case tailnet = "s1"
+    case passwordSheet = "s3"
+
+    static var launchPath: [Spike] {
+        UserDefaults.standard.string(forKey: "spike").flatMap(Spike.init(rawValue:)).map { [$0] } ?? []
     }
 }

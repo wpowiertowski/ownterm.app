@@ -5,9 +5,13 @@
 
   - No tracking and no collected data: the app has no analytics and no server
     of its own (docs/ARCHITECTURE.md, assumption A7).
-  - Required-reason APIs: the Go runtime inside the bridge reads the system
-    clock with mach_absolute_time to time its own scheduler and timers
-    (35F9.1). Check the archive again whenever the bridge gains a dependency:
+  - Required-reason APIs:
+    - System boot time (35F9.1): the Go runtime inside the bridge reads the system
+      clock with mach_absolute_time to time its own scheduler and timers.
+    - File timestamps (C617.1): the Go runtime and the Tailscale node call stat on
+      files in the app's own container, where the node keeps its state.
+    - User defaults (CA92.1): the spike screens remember their own settings.
+    Check the archive again whenever the bridge gains a dependency:
       nm -u Bridge/build/OwnTermBridge.xcframework/ios-arm64/libowntermbridge.a
   - No two hyphens in a row inside this comment: XML forbids it.
 -->
@@ -17,6 +21,22 @@
 	<false/>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>

@@ -47,11 +47,16 @@ jobs:
       - name: Smoke test the servers
         run: Tests/Servers/smoke.sh
 
+      # The tag is the one scripts/build-bridge.sh builds with, so the code that is vetted
+      # and tested is the code that ships. OWNTERM_REQUIRE_TEST_SERVERS turns a skipped
+      # server test into a failure: here the servers must be up.
       - name: Go vet and test
         working-directory: Bridge
+        env:
+          OWNTERM_REQUIRE_TEST_SERVERS: "1"
         run: |
-          go vet ./...
-          go test ./...
+          go vet -tags ts_omit_logtail ./...
+          go test -tags ts_omit_logtail ./...
 
       # Swift runs in the official image, with the runner's Go toolchain mounted so the
       # bridge archive is built against the same C library that Swift links with.
@@ -67,6 +72,7 @@ jobs:
             -v "$goroot":/usr/local/go:ro \
             -e PATH=/usr/local/go/bin:/usr/bin:/bin \
             -e CC=clang -e GOCACHE=/tmp/gocache -e GOFLAGS=-buildvcs=false \
+            -e OWNTERM_REQUIRE_TEST_SERVERS=1 \
             "$SWIFT_IMAGE" \
             bash -c 'set -eo pipefail; swift --version; swift test; scripts/test.sh 2>&1 | tee /tmp/bridge-tests.log
                      grep -q "callsIntoGo() passed" /tmp/bridge-tests.log'

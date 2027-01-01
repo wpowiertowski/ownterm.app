@@ -309,12 +309,12 @@ Details the design depends on:
 | MagicDNS | `Server.Dial` resolves MagicDNS names, including short names, from the netmap before falling back to the system resolver. iOS's own resolver does not know these names, so tailnet hosts are always dialled by name through the bridge. | **verified** ([tsdial.go](https://github.com/tailscale/tailscale/blob/main/net/tsdial/tsdial.go)) |
 | Tailscale SSH | Works as an ordinary SSH connection with `none` auth; see section 4.2. | **verified** |
 | Expired login | An expired node key puts the node in `NeedsLogin`. `Status.Self.KeyExpiry` allows a warning in advance. Default expiry is 180 days. | State: **verified** ([local.go](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/local.go)). 180 days: **assumption** (Tailscale docs were not reachable from the research environment) |
-| Binary size | A third-party Flutter plugin reports about 23 MB for an iOS tsnet archive, about 14 MB after App Store compression. | **assumption** (third-party figure, [tsnet_flutter](https://pub.dev/documentation/tsnet_flutter/0.3.0)); measured in M1 |
+| Binary size | A third-party Flutter plugin reports about 23 MB for an iOS tsnet archive, about 14 MB after App Store compression. | **assumption** (third-party figure, [tsnet_flutter](https://pub.dev/documentation/tsnet_flutter/0.3.0)). First measurement with tsnet 1.106.8 and `ts_omit_logtail`: the device archive is 26.3 MB, and it grows the executable of an unsigned Release build from 1.2 MB to 19.1 MB (8.0 MB when the app bundle is zipped). The App Store download size is still to be read from a TestFlight build |
 | Memory | No current figure found for in-app tsnet. The 50 MB-class limits that constrain Tailscale's own app apply to Network Extensions, not to code running inside the app process. | **assumption**; measured in M1 |
 | Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists. On every foreground the app asks the bridge to rebind, then checks status, and restarts the node if it does not reach `Running` within a deadline. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go)); the recovery procedure is an **assumption** (spike S1) |
 | Loopback listener | The SOCKS5 and LocalAPI loopback listener goes stale after iOS suspends the app. The recommended design never uses it. | **verified** ([tailscale#20060](https://github.com/tailscale/tailscale/issues/20060), open) |
 | SSH connections across suspend | Assumed dead after any suspend longer than a few seconds. The state machine always opens a new SSH connection. | **assumption**, conservative |
-| Log upload | tsnet uploads node logs to Tailscale's log service by default. OwnTerm disables this. The exact switch is to be confirmed when the bridge is written. | Default **verified** (tsnet.go); disabling it is an **assumption** |
+| Log upload | tsnet uploads node logs to Tailscale's log service by default. OwnTerm disables this with the build tag `ts_omit_logtail`, set in `scripts/build-bridge.sh`: with it, tsnet returns before it creates the uploader. The bridge also calls `envknob.SetNoLogsNoSupport()`, which tells the control server that the node sends no logs; tsnet's own uploader does not consult that setting, so the tag is the switch that matters. | **verified** in source at v1.106.8 (tsnet.go, `feature/buildfeatures`); not yet confirmed by inspecting traffic (M1 exit criterion) |
 | Custom control server | `ControlURL` is supported, so Headscale can be a hidden setting. | **verified** |
 | Dependency licences | tailscale BSD-3-Clause, wireguard-go MIT, gVisor Apache-2.0. Tailscale publishes the full list for Apple platforms. No GPL entry was found by search; a line-by-line audit is a release task. | **verified** ([licenses/apple.md](https://github.com/tailscale/tailscale/blob/main/licenses/apple.md)) |
 | App Store precedent | Several App Store terminal apps state that they embed tsnet without a VPN extension. | **assumption** (search results only) |
@@ -1094,7 +1094,7 @@ M3.
 | T9 | Compromised jump host | Each hop's host key is verified separately and the inner connection is end-to-end encrypted through the hop. | The hop sees connection metadata. |
 | T10 | Tailnet node identity theft | Node state is in the Keychain, not in files. Key expiry is left enabled. Sign-out removes the state. | Anyone with the unlocked device is that node until it is removed in the admin console. |
 | T11 | Supply chain | Few dependencies, all pinned by version and checksum (`Package.resolved`, `go.sum`). The Go bridge is built from source in CI, not downloaded as a binary. Dependency updates are reviewed changes. | A malicious upstream release that passes review. |
-| T12 | Data leaving the device unexpectedly | No analytics, no crash reporting service, no OwnTerm server. Tailscale log upload is turned off (**assumption**, section 4.3). The only connections are the user's hosts and, when enabled, Tailscale's control and relay servers. | Tailscale's servers learn the device's IP address and when it is online, as with the official client. |
+| T12 | Data leaving the device unexpectedly | No analytics, no crash reporting service, no OwnTerm server. Tailscale log upload is compiled out (section 4.3; a traffic check is still due in M1). The only connections are the user's hosts and, when enabled, Tailscale's control and relay servers. | Tailscale's servers learn the device's IP address and when it is online, as with the official client. |
 | T13 | Stale tmux client left attached | Clean detach on background (section 7). | If the detach cannot complete, the client stays until the server's SSH timeout. |
 | T14 | Apple Account takeover | Synced keys, passwords and known hosts are in iCloud Keychain, which needs an existing trusted device or the device passcode to join. "This device only" keys are unaffected. | An attacker who joins the Keychain circle obtains every synced key and could plant a known host key. Host records in CloudKit are readable with account access alone unless Advanced Data Protection is on. |
 | T15 | One of the user's devices is lost or compromised | Synced keys are listed with the hosts that use them, so the user knows what to rotate. Removing the device from the Apple Account stops further sync to it. | Keys already on that device stay usable until removed from each server's `authorized_keys`. Sync makes this exposure wider than with per-device keys. |
@@ -1451,7 +1451,9 @@ Questions the plan cannot answer without a device or an outside party:
 5. Does Tailscale permit "Tailscale" in the app's description, and on what
    terms? Does an embedded node count against a tailnet's device limit?
    (ask Tailscale)
-6. Which switch reliably disables tsnet log upload in an embedded build? (M1)
+6. Which switch reliably disables tsnet log upload in an embedded build?
+   Answered from the source: the build tag `ts_omit_logtail` (section 4.3).
+   Inspecting the traffic of a device build is still due in M1.
 7. Besides France, which countries or regions need an extra filing,
    licence or local representative for an app like this? The rule is
    decided (exclude them); the list is not yet checked. (M7)
@@ -1477,10 +1479,22 @@ apply if milestones M1, M2 or M5 disprove a choice.
 
 ## Appendix A: Spikes
 
-### S1. Embedded Tailscale node on a physical device: not run
+### S1. Embedded Tailscale node on a physical device: built, not yet run on a device
 
-This needs a Mac, Xcode and a physical iPhone, which the environment this
-plan was written in does not have. Nothing about it is proven.
+The spike is built: the bridge holds a `tsnet` node and a banner reader, and
+the app has a screen that drives them and logs what the steps below ask for.
+[SPIKES.md](SPIKES.md) says how to run it. None of the pass criteria is met
+until that has been done on a physical iPhone.
+
+What has been checked without a device, with tsnet 1.106.8:
+
+- On macOS, a new node starts, offers its sign-in address about 1.4 seconds
+  later, refuses a dial at once while signed out, and rebinds and stops
+  cleanly (`TestTailnetLive`, run by hand with `OWNTERM_TAILNET_LIVE=1`).
+- In the iOS simulator, the app starts the node and reaches `NeedsLogin`,
+  at about 39 MB of app memory. Nothing was signed in, so no dial through a
+  tailnet, no sign-in sheet and no suspend case has been exercised.
+- Sizes are in the Binary size row of section 4.3.
 
 Steps:
 
