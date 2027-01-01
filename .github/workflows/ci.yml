@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded pull request runs are cancelled; every push to main runs to completion.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SWIFT_IMAGE: swift:6.2-jammy
@@ -22,11 +23,20 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: Bridge/go.mod
           cache: false
+
+      # Started before the tests so that integration tests find .env.test and do not skip.
+      - name: Start test servers
+        run: Tests/Servers/up.sh
+
+      - name: Smoke test the servers
+        run: Tests/Servers/smoke.sh
 
       - name: Go vet and test
         working-directory: Bridge
@@ -36,23 +46,21 @@ jobs:
 
       # Swift runs in the official image, with the runner's Go toolchain mounted so the
       # bridge archive is built against the same C library that Swift links with.
-      # First the pure Swift targets with no bridge, then everything with it.
+      # First the pure Swift targets with no bridge, then everything with it. The grep
+      # fails the step if the bridge tests were silently left out of the second run.
+      # Host networking lets tests in the container reach the test servers on 127.0.0.1.
       - name: Swift tests without and with the bridge
         run: |
           goroot="$(go env GOROOT)"
           docker run --rm \
+            --network host \
             -v "$PWD":/workspace -w /workspace \
             -v "$goroot":/usr/local/go:ro \
             -e PATH=/usr/local/go/bin:/usr/bin:/bin \
             -e CC=clang -e GOCACHE=/tmp/gocache -e GOFLAGS=-buildvcs=false \
             "$SWIFT_IMAGE" \
-            bash -c 'swift --version && swift test && scripts/test.sh'
-
-      - name: Start test servers
-        run: Tests/Servers/up.sh
-
-      - name: Smoke test the servers
-        run: Tests/Servers/smoke.sh
+            bash -c 'set -eo pipefail; swift --version; swift test; scripts/test.sh 2>&1 | tee /tmp/bridge-tests.log
+                     grep -q "callsIntoGo() passed" /tmp/bridge-tests.log'
 
       - name: Server logs
         if: failure()
@@ -69,6 +77,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
@@ -81,8 +91,12 @@ jobs:
           swift --version
           xcodebuild -version
 
+      # The grep fails the step if the bridge tests were silently left out.
       - name: Swift tests with the bridge
-        run: scripts/test.sh
+        run: |
+          set -o pipefail
+          scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/bridge-tests.log"
+          grep -q "callsIntoGo() passed" "$RUNNER_TEMP/bridge-tests.log"
 
       - name: Build iOS xcframework
         run: |

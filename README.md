@@ -30,5 +30,5 @@ Tests/Servers/up.sh && Tests/Servers/smoke.sh   # needs Docker
 `BridgeKit`, because the package links the bridge only when `OWNTERM_BRIDGE_LIB_DIR` is set,
 which the script does.
 
-CI runs all of the above on Linux, and on macOS the bridge tests and the iOS xcframework
-build.
+CI runs the Swift, Go and test-server steps on Linux. On macOS it runs the bridge tests and
+the iOS xcframework build.
