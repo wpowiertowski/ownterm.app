@@ -1,0 +1,10 @@
+Port 22
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+UsePAM no
+AuthorizedKeysFile .ssh/authorized_keys
+PrintMotd no
+Subsystem sftp internal-sftp
+LogLevel VERBOSE
