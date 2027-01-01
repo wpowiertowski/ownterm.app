@@ -36,7 +36,9 @@ In priority order. When two goals conflict, the higher one wins.
 
 1. **Persistent sessions.** A session lives in tmux on the server, not in the
    app. When the app returns to the foreground it reconnects and reattaches
-   without the user doing anything.
+   without the user doing anything. Hosts, keys and known host keys sync
+   through the user's iCloud, so a session started on iPhone can be resumed
+   on iPad.
 2. **Excellent copy and paste.** Selection feels native and extends across
    scrollback. Wrapped lines copy as one line. Bracketed paste, OSC 52 and
    hardware keyboard shortcuts work.
@@ -50,6 +52,7 @@ In priority order. When two goals conflict, the higher one wins.
 | Goal | Observable result |
 |---|---|
 | Persistent sessions | After the app has been suspended for an hour and the network has changed, bringing it to the foreground shows the same tmux session, with no user input, within a few seconds on a good network. |
+| Resume on another device | With a tmux session open on iPhone, the user opens OwnTerm on an iPad signed in to the same Apple Account, taps the session under "Continue", and is attached to the same tmux session with its scrollback, without re-entering the host, importing a key or approving a host key. |
 | Copy and paste | A user selects text that starts in scrollback and ends on the visible screen, copies it, and pastes it elsewhere with the original line breaks: none added at wrap points, none lost at real newlines. |
 | Built-in Tailscale | On a device with no Tailscale app installed and no VPN profile, the user signs in once and connects to a tailnet host by its MagicDNS name. |
 | Apple Passwords | At a password prompt the user fills a saved password with Face ID and two or three taps, without leaving the app. |
@@ -62,7 +65,7 @@ In priority order. When two goals conflict, the higher one wins.
 | C2 | iOS suspends backgrounded apps. No reliance on holding a socket open, and no misuse of background modes. | The app treats every return to the foreground as a possible reconnect. Session state that must survive lives on the server. |
 | C3 | Apps cannot browse or read Apple Passwords entries. | Password entry is a native secure field that the user fills through AutoFill. The app never enumerates credentials. |
 | C4 | Must pass App Store review. Every dependency licence must allow App Store distribution. | No GPL or LGPL code is linked into the app. Licences are checked per dependency in section 4. |
-| C5 | No backend and no OwnTerm account. | All state is on the device or in the user's own iCloud. Tailscale sign-in goes straight to the user's tailnet. |
+| C5 | No backend and no OwnTerm account. | All state is on the device or in the user's own iCloud. Sync uses only Apple's iCloud services under the user's Apple Account. Tailscale sign-in goes straight to the user's tailnet. |
 | C6 | Solo developer. | Prefer maintained libraries, a small v1, and few languages and build systems. |
 
 ## 3. Assumptions
@@ -80,4 +83,6 @@ is wrong, the section it affects is named so the impact is easy to find.
 | A6 | The developer controls the `ownterm.app` domain and can serve an `apple-app-site-association` file from it if needed. | Password flow |
 | A7 | The app collects no analytics and makes no network connections other than those the user configures, plus Tailscale's control and relay servers when Tailscale is enabled. | Security model, privacy label |
 | A8 | The business model is undecided and does not shape the architecture. | None |
+| A10 | For sync, the user's devices are signed in to the same Apple Account with iCloud Keychain turned on. Without that the app works fully on one device and does not sync. | Storage and sync |
+| A11 | Any country or region whose rules add requirements beyond the standard App Store process is left out of the release, as the project owner decided. | Compliance, release |
 | A9 | Mosh, SFTP, port forwarding UI, and snippets or automation are not needed for v1. | v1 scope |
