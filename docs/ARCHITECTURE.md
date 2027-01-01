@@ -24,10 +24,12 @@ A claim with no label is a design choice, not a statement of fact.
 1. [Goals](#1-goals)
 2. [Constraints](#2-constraints)
 3. [Assumptions](#3-assumptions)
+4. [Technical decisions](#4-technical-decisions)
 
-Later sections are added by the pull requests stacked on this one: technical
-decisions and sources; module structure, protocols, state machine and data
-flow; security model and testing strategy; v1 scope, milestones, risks and the
+[Appendix A: Spikes](#appendix-a-spikes)
+
+Later sections are added by the pull requests stacked on this one: module
+structure, protocols, state machine and data flow; security model and testing strategy; v1 scope, milestones, risks and the
 summary.
 
 ## 1. Goals
@@ -86,3 +88,528 @@ is wrong, the section it affects is named so the impact is easy to find.
 | A10 | For sync, the user's devices are signed in to the same Apple Account with iCloud Keychain turned on. Without that the app works fully on one device and does not sync. | Storage and sync |
 | A11 | Any country or region whose rules add requirements beyond the standard App Store process is left out of the release, as the project owner decided. | Compliance, release |
 | A9 | Mosh, SFTP, port forwarding UI, and snippets or automation are not needed for v1. | v1 scope |
+
+## 4. Technical decisions
+
+Each decision compares options, recommends one, and gives reasons, risks and
+a fallback. Sources were read on 2027-01-01, mostly from the projects' own
+source trees and Apple's developer documentation.
+
+Research limits: `tailscale.com` documentation, Apple's support site and the
+Apple Developer Forums could not be read from the environment this plan was
+written in. Facts that depend on them are marked **assumption**, even where
+they are widely repeated.
+
+| # | Decision | Recommendation | Fallback |
+|---|---|---|---|
+| 4.1 | Terminal engine | SwiftTerm | libghostty-vt with an own renderer |
+| 4.2 | SSH library | Go `x/crypto/ssh`, inside the Go bridge | libssh2 |
+| 4.3 | Tailscale embedding | Own thin Go bridge over `tsnet` | `libtailscale` as shipped |
+| 4.4 | tmux integration | Control mode, with plain mode as automatic fallback | Plain mode only |
+| 4.5 | Password flow | Native secure field, filled by the user through the AutoFill key; optional save to the app's Keychain | Same, without AutoFill guidance |
+| 4.6 | Storage and sync | Keychain for secrets, JSON files for the rest, no iCloud sync in v1 | none needed |
+| 4.7 | Minimum iOS | iOS 26.0 | iOS 18 |
+
+### 4.1 Terminal engine
+
+| | SwiftTerm | libghostty-vt | Web terminal (hterm or xterm.js in `WKWebView`) |
+|---|---|---|---|
+| Licence | MIT | MIT | BSD-3 / MIT |
+| Latest | v1.99.8, 31 Dec 2026; commits daily | `vt-1.1.0`, 10 Dec 2026; C ABI stable since `vt-1.0.0` (Nov 2026) | active |
+| What you get on iOS | VT engine, UIKit `TerminalView`, SwiftUI wrapper, CoreGraphics renderer, optional Metal renderer | VT engine only. iOS is a tier 1 target with a prebuilt xcframework. No renderer, no view. Ghostty's own Metal renderer does not build for iOS. | Engine and renderer in JavaScript |
+| Selection | Built in: long-press and drag recognisers, `UITextInput` selection rects. Edit menu still uses deprecated `UIMenuController`. | Selection model and gesture API in C; all UIKit work is yours | Web selection, not native |
+| Wrapped lines | `BufferLine.isWrapped`; copy joins soft-wrapped rows | Row wrap flags; formatter with an unwrap option | yes |
+| OSC 52, bracketed paste, Kitty keyboard | all present | all present | varies |
+| Scrollback | yes | yes, compressed | yes |
+| Hardware keyboard | `pressesBegan` handling in the view | Key encoder in C; UIKit handling is yours | via web view |
+| Work to reach a usable terminal | Small: embed the view, then fix what falls short | Large: renderer, fonts, view, gestures, accessibility | Medium, but native feel is hard |
+
+All rows are **verified** from source on 2027-01-01:
+[SwiftTerm](https://github.com/migueldeicaza/SwiftTerm),
+[Ghostty `PACKAGING-LIBGHOSTTY.md`](https://github.com/ghostty-org/ghostty/blob/main/PACKAGING-LIBGHOSTTY.md),
+[Ghostty `include/ghostty/vt/`](https://github.com/ghostty-org/ghostty/tree/main/include/ghostty),
+[Ghostty `Config.zig`](https://github.com/ghostty-org/ghostty/blob/main/src/build/Config.zig).
+SwiftTerm's README lists Secure ShellFish and La Terminal as shipping users.
+
+**Recommendation: SwiftTerm.**
+
+Reasons:
+
+- It is the only option that provides a working iOS terminal view today. For
+  a solo developer that is months of work not spent on a renderer.
+- The two properties goal 2 depends on, a per-line wrap flag and copy that
+  joins wrapped rows, exist and are public.
+- MIT licence, same as the app.
+
+Risks:
+
+- iOS selection is the less polished part of SwiftTerm (its README describes
+  the selection engine as macOS-first, **verified**). Expect to replace the
+  edit menu with `UIEditMenuInteraction` and tune gestures, either upstream or
+  in a subclass. The size of that work is an **assumption** until milestone
+  M2.
+- Rendering speed with the Metal path on older iPhones is an **assumption**.
+
+Fallback: libghostty-vt with an own Metal and CoreText renderer. The
+`TerminalEngine` protocol in section 6 keeps the rest of the app independent
+of the engine, so this swap is contained in one module. It is also the likely
+long-term direction if SwiftTerm's selection cannot be made good enough. The
+web terminal is rejected because selection and keyboard handling would not
+feel native.
+
+### 4.2 SSH library
+
+| | Go `x/crypto/ssh` | swift-nio-ssh (with or without Citadel) | libssh2 | libssh |
+|---|---|---|---|---|
+| Licence | BSD-3-Clause | Apache-2.0 (Citadel: MIT) | BSD-3-Clause | LGPL-2.1 |
+| Latest | v0.62.0, commits Dec 2026 | 0.15.5, 16 Dec 2026; still 0.x | 1.11.1, Oct 2024; master active | 0.12.2 |
+| Ed25519, ECDSA | yes | yes | yes | yes |
+| RSA with `rsa-sha2-256/512` | yes | no RSA; Citadel adds SHA-1 `ssh-rsa` only | yes | yes |
+| Keyboard-interactive | yes | no (issue #136 open since 2023) | yes | yes |
+| `none` auth (Tailscale SSH) | tried first automatically | explicit `.none` | via `userauth_list` | yes |
+| Host key hook | `HostKeyCallback`, `knownhosts` package | `validateHostKey` delegate, no parser | `libssh2_knownhost_*` | yes |
+| Jump hosts | `Client.Dial` + `NewClientConn` on any `net.Conn` | `directTCPIP` channels, hand-built | `direct_tcpip` | yes |
+| Secure Enclave key | `Signer` interface, can call back to Swift | built in (`secureEnclaveP256Key:`) | sign callback | callback |
+| Runs over a tsnet connection | directly, same process and language | needs an fd or loopback bridge | fd or send/recv callbacks | fd |
+| Extra build burden | none beyond the Go archive already needed for Tailscale | none | OpenSSL or mbedTLS xcframework | same, plus LGPL relinking duty |
+
+All rows are **verified** from each project's source tree on 2027-01-01:
+[golang/crypto `ssh/`](https://github.com/golang/crypto/tree/master/ssh),
+[swift-nio-ssh](https://github.com/apple/swift-nio-ssh) and its
+[issue #136](https://github.com/apple/swift-nio-ssh/issues/136),
+[Citadel](https://github.com/orlandos-nl/Citadel),
+[libssh2](https://github.com/libssh2/libssh2),
+[libssh mirror](https://github.com/libssh/libssh-mirror).
+
+**Recommendation: Go `golang.org/x/crypto/ssh`, compiled into the same Go
+archive as the Tailscale node (section 4.3).**
+
+Reasons:
+
+- It is the only option that covers every requirement without patches:
+  modern RSA signatures, keyboard-interactive (needed for PAM and 2FA
+  servers), known-hosts handling, certificates, jump hosts, and `none` auth
+  for Tailscale SSH.
+- The Go runtime is already in the binary for Tailscale. SSH adds little size
+  and no new toolchain.
+- An SSH connection runs directly on the `net.Conn` that tsnet returns. No
+  file descriptor bridge and no loopback proxy, which also avoids an open iOS
+  bug with tsnet's loopback listener (section 4.3).
+- Jump hosts are a few lines: dial the target through the first client, then
+  start a second client on that connection.
+
+How each required feature is covered:
+
+| Feature | Approach |
+|---|---|
+| Key types | Ed25519 and ECDSA P-256 generated in the app; RSA, ECDSA P-384/521 and Ed25519 accepted on import in OpenSSH format. |
+| Secure Enclave | A Go `Signer` whose `Sign` calls a Swift callback. Swift signs with `SecureEnclave.P256.Signing.PrivateKey`. The public key type is `ecdsa-sha2-nistp256`. |
+| Keyboard-interactive | The Go challenge callback forwards prompts to Swift. Swift shows a native sheet, with a secure field when echo is off. |
+| Host key verification | The Go `HostKeyCallback` forwards the key and fingerprint to Swift and blocks until Swift answers. The known-hosts store lives in Swift (section 4.6). Trust on first use with an explicit prompt; a changed key is a hard stop. |
+| Jump hosts | One hop in v1, configured per host (`ProxyJump` equivalent). Each hop's host key is verified separately. |
+| Tailscale SSH | `none` auth succeeds with no credentials. Check mode sends its URL as an SSH auth banner and holds authentication open ([tailssh.go](https://github.com/tailscale/tailscale/blob/main/ssh/tailssh/tailssh.go), **verified**), so the bridge surfaces `BannerCallback` text to Swift and does not time out the auth phase while a banner URL is showing. |
+
+Risks:
+
+- Every byte of terminal output crosses the Go to Swift boundary. Cost per
+  call is an **assumption** (expected to be small if output is batched into
+  one callback per read). Milestone M1 measures it.
+- The bridge API is custom code that only this project maintains. It is kept
+  narrow: connect, authenticate callbacks, open PTY, write, resize, close.
+- swift-nio-ssh does not implement ChaCha20-Poly1305 or RSA; Go does, so
+  algorithm coverage is not a concern with the recommended choice.
+
+Fallback: libssh2 (master, with OpenSSL) reading and writing a connection
+obtained from `tailscale_dial`. It is feature-complete and BSD-licensed, but
+adds a C build chain and has had no tagged release since October 2024.
+swift-nio-ssh is rejected as the primary because it lacks RSA and
+keyboard-interactive. libssh is rejected because LGPL static linking
+conflicts with constraint C4.
+
+### 4.3 Tailscale embedding
+
+Options:
+
+| | A. Own thin Go bridge over `tsnet` | B. `libtailscale` + TailscaleKit as shipped |
+|---|---|---|
+| What it is | A small Go package in this repository, built with `go build -buildmode=c-archive` into an xcframework. Exposes a C API to Swift. Contains tsnet and the SSH client. | Tailscale's C library and Swift package over tsnet. |
+| Licence | tsnet is BSD-3-Clause; bridge code is ours | BSD-3-Clause |
+| Maintenance | `tailscale/tailscale` is very active (1.107 dev, Dec 2026) | Active, staffed by Tailscale (about 10 commits Oct to Dec 2026) |
+| Node state storage | Custom `ipn.StateStore` (two methods) backed by the iOS Keychain | Files under a directory only; no store hook in the C API |
+| SSH routing | Go SSH client on the tsnet `net.Conn` | `tailscale_dial` returns a socketpair fd for a non-Go SSH library, or SOCKS5 on loopback |
+| Status and login URL | Direct calls to the in-process `LocalClient` | `tailscale_status_json`, or LocalAPI over the loopback listener |
+| Cost | About a few hundred lines of Go to own | No Go to write, but the SSH choice is then limited to section 4.2's fallbacks |
+
+Sources, all **verified** 2027-01-01:
+[libtailscale README and `tailscale.h`](https://github.com/tailscale/libtailscale),
+[its Swift package](https://github.com/tailscale/libtailscale/tree/main/swift),
+[`tsnet.go`](https://github.com/tailscale/tailscale/blob/main/tsnet/tsnet.go),
+[`ipn/store.go`](https://github.com/tailscale/tailscale/blob/main/ipn/store.go).
+
+**Recommendation: option A, a thin Go bridge over `tsnet` that also hosts the
+SSH client.** libtailscale's source is the reference for how to build it for
+iOS (`make ios` produces an App Store-suitable framework, **verified** in its
+Swift README).
+
+Reasons: it is what makes the section 4.2 recommendation possible, it lets
+node keys live in the Keychain, and it avoids the loopback listener.
+
+Details the design depends on:
+
+| Topic | Finding | Label |
+|---|---|---|
+| Login flow | With no auth key and state `NeedsLogin`, tsnet starts an interactive login and publishes an auth URL (`Status.AuthURL`, and `BrowseToURL` on the IPN bus). `Server.Up` blocks until `Running` and does not fail on `NeedsLogin`. The bridge therefore starts the node asynchronously and reports state changes to Swift. | **verified** ([tsnet.go](https://github.com/tailscale/tailscale/blob/main/tsnet/tsnet.go)) |
+| Showing the login page | Swift opens the auth URL in `ASWebAuthenticationSession`. There is no callback URL; completion is detected when node state becomes `Running`, and the app then dismisses the sheet. | **assumption** (spike S1) |
+| Auth keys | Also supported as an advanced option: the user pastes a key. OAuth clients are not offered; they need a secret and suit servers, not a phone app. | **verified** (fields exist); choice is ours |
+| Separate device | The embedded node has its own node key and appears as its own device in the tailnet. It is not ephemeral, because an ephemeral phone would be removed while offline and need a new login. | **verified** by design; effect on plan device limits is an **assumption** |
+| Node state storage | `ipn.StateStore` is `ReadState` and `WriteState`. The bridge implements it with callbacks into a Swift Keychain store (section 4.6). | **verified** ([store.go](https://github.com/tailscale/tailscale/blob/main/ipn/store.go)) |
+| MagicDNS | `Server.Dial` resolves MagicDNS names, including short names, from the netmap before falling back to the system resolver. iOS's own resolver does not know these names, so tailnet hosts are always dialled by name through the bridge. | **verified** ([tsdial.go](https://github.com/tailscale/tailscale/blob/main/net/tsdial/tsdial.go)) |
+| Tailscale SSH | Works as an ordinary SSH connection with `none` auth; see section 4.2. | **verified** |
+| Expired login | An expired node key puts the node in `NeedsLogin`. `Status.Self.KeyExpiry` allows a warning in advance. Default expiry is 180 days. | State: **verified** ([local.go](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/local.go)). 180 days: **assumption** (Tailscale docs were not reachable from the research environment) |
+| Binary size | A third-party Flutter plugin reports about 23 MB for an iOS tsnet archive, about 14 MB after App Store compression. | **assumption** (third-party figure, [tsnet_flutter](https://pub.dev/documentation/tsnet_flutter/0.3.0)); measured in M1 |
+| Memory | No current figure found for in-app tsnet. The 50 MB-class limits that constrain Tailscale's own app apply to Network Extensions, not to code running inside the app process. | **assumption**; measured in M1 |
+| Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists. On every foreground the app asks the bridge to rebind, then checks status, and restarts the node if it does not reach `Running` within a deadline. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go)); the recovery procedure is an **assumption** (spike S1) |
+| Loopback listener | The SOCKS5 and LocalAPI loopback listener goes stale after iOS suspends the app. The recommended design never uses it. | **verified** ([tailscale#20060](https://github.com/tailscale/tailscale/issues/20060), open) |
+| SSH connections across suspend | Assumed dead after any suspend longer than a few seconds. The state machine always opens a new SSH connection. | **assumption**, conservative |
+| Log upload | tsnet uploads node logs to Tailscale's log service by default. OwnTerm disables this. The exact switch is to be confirmed when the bridge is written. | Default **verified** (tsnet.go); disabling it is an **assumption** |
+| Custom control server | `ControlURL` is supported, so Headscale can be a hidden setting. | **verified** |
+| Dependency licences | tailscale BSD-3-Clause, wireguard-go MIT, gVisor Apache-2.0. Tailscale publishes the full list for Apple platforms. No GPL entry was found by search; a line-by-line audit is a release task. | **verified** ([licenses/apple.md](https://github.com/tailscale/tailscale/blob/main/licenses/apple.md)) |
+| App Store precedent | Several App Store terminal apps state that they embed tsnet without a VPN extension. | **assumption** (search results only) |
+| Naming | "Tailscale" is a trademark. The app says "works with Tailscale", uses no Tailscale logo, and states that it is not affiliated. | **assumption**; ask Tailscale before launch |
+
+Risks: resume behaviour on a real device is unproven; memory and size are
+unmeasured; tsnet has no API stability promise across releases, so the bridge
+pins a Tailscale version and upgrades deliberately.
+
+Fallback: option B with the `tailscale_dial` fd handed to libssh2, node state
+in files protected by iOS data protection.
+
+### 4.4 tmux integration
+
+The choice is between two ways of attaching:
+
+- **Plain:** run `tmux new-session -A -s <name>` in a PTY. tmux draws its
+  screen into the app's terminal.
+- **Control mode:** run tmux with `-C` or `-CC`. tmux sends a text protocol:
+  pane output as `%output` lines, command replies between `%begin` and `%end`.
+  The app feeds each pane's output to its own local terminal emulator.
+
+Findings, mostly from spike S2 (tmux 3.4 on Linux, see [Appendix A](#appendix-a-spikes)):
+
+| Question | Plain | Control mode |
+|---|---|---|
+| Does the app receive scrollback? | No. tmux switches the outer terminal to the alternate screen and sends only visible rows: 7 of 200 lines on attach. **tested** | Yes. `capture-pane -p -J -S -` returned all 200 lines. **tested** |
+| Native selection across scrollback | Not possible; the app never has the text. Selection beyond the screen needs tmux copy mode. | Possible; the local emulator holds the history. |
+| Wrapped lines | Correct only for a single full-width pane, where tmux emits the long line unbroken and the outer terminal wraps it. In a split pane tmux sends a hard line break at each row. **tested** | Correct. Live output is the program's raw bytes, and `-J` joins wrapped history lines. History reflows on resize. **tested** |
+| OSC 52 | Forwarded to the outer terminal when `set-clipboard` is `on` and the outer `TERM` is `xterm*`. The tmux default is `external`, which blocks programs inside tmux from setting the clipboard. Forwarding **tested**; default **verified** ([tmux wiki, Clipboard](https://github.com/tmux/tmux/wiki/Clipboard)) | The raw OSC 52 sequence arrives in `%output`, and the local emulator handles it. **tested** |
+| Bracketed paste | tmux enables it on the outer terminal. **tested** | The app pastes with tmux's own paste command so tmux applies the pane's paste mode. **assumption** (S2 follow-up) |
+| Mouse and scrolling | Scroll gestures must be translated to tmux mouse events or copy mode. With `mouse on`, native selection and tmux compete. **verified** ([tmux FAQ](https://github.com/tmux/tmux/wiki/FAQ)) | Native scrolling of the local buffer. |
+| Server requirements | Any tmux | tmux 3.2 or later for flow control (`pause-after`). **verified** ([Control-Mode wiki](https://github.com/tmux/tmux/wiki/Control-Mode), tmux `CHANGES`) |
+| Client complexity | Almost none | A protocol client: parser, command queue, attach synchronisation, per-pane emulators. No Swift library exists; iTerm2's is GPLv2 and cannot be reused. **verified** (search and licence) |
+
+tmux versions in current distributions: Ubuntu 22.04 has 3.2a, Ubuntu 24.04
+has 3.4, RHEL and Alma 9 have 3.2a, Debian 13 has 3.5a, Homebrew has 3.8b.
+RHEL 8 has 2.7. Ubuntu figures are **verified**
+([packages.ubuntu.com](https://packages.ubuntu.com/search?keywords=tmux));
+the others are **assumptions** from search results.
+
+**Recommendation: control mode is the primary integration. Plain mode is the
+automatic fallback.** The product's second goal cannot be met in plain mode,
+because the app never receives the scrollback.
+
+How it works:
+
+1. After authentication the app runs a probe on an exec channel:
+   `command -v tmux && tmux -V`.
+2. tmux 3.2 or later: the app starts `tmux -C new-session -A -s <name>` on an
+   exec channel without a PTY. Control mode over plain pipes is **tested**;
+   the `new-session -A` form in control mode over SSH is an **assumption**
+   and the first thing M2 checks. `-CC` with a PTY is the alternative.
+3. On attach, for the pane being shown, the app sends `capture-pane -p -e -J`
+   with a history limit, then queries cursor position and screen modes, and
+   only then starts applying `%output`. tmux orders replies and notifications
+   on one stream, so nothing is lost between the two. iTerm2 uses the same
+   sequence (**verified**,
+   [TmuxWindowOpener.m](https://github.com/gnachman/iTerm2/blob/master/sources/tmux/TmuxWindowOpener.m),
+   read for behaviour only; no code is copied).
+4. Keystrokes are sent with `send-keys`. The app reports its size with
+   `refresh-client -C`.
+5. Flow control uses `pause-after`. After a `%pause` the app resumes the pane
+   and re-synchronises it as in step 3.
+
+v1 keeps control mode small: tmux windows appear as native tabs, and one
+pane is shown at a time with a pane switcher. Drawing split layouts natively
+is out of scope.
+
+Servers without tmux, or with tmux older than 3.2:
+
+| Server | Behaviour |
+|---|---|
+| tmux older than 3.2 | Plain `tmux new-session -A -s <name>` in a PTY. Sessions persist. Selection covers the visible screen; older text needs tmux copy mode. The app adds `set-clipboard on` for its own client only if the user allows it. |
+| No tmux | A normal login shell in a PTY. The app shows a persistent notice that the session will end when the connection drops. Local scrollback and selection work fully. On reconnect the user gets a new shell. |
+
+The user can also force plain mode or no tmux per host.
+
+Risks:
+
+- The control-mode client is the largest piece of original code in v1.
+  Mitigation: it is a pure Swift package with no UIKit dependency, developed
+  and tested against real tmux in a container (section 10).
+- Restoring a pane that is in the alternate screen (vim, htop) and restoring
+  terminal modes on attach are where other clients have had bugs.
+  **assumption** that `capture-pane -a` and format queries are enough; M2
+  proves it.
+- A very fast producer (`yes`, large `cat`) must not stall the UI; this is
+  what `pause-after` is for.
+
+Fallback: ship v1 with plain mode only and native selection limited to the
+screen, with control mode following. This would weaken goal 2 and is only
+for the case where M2 fails.
+
+### 4.5 Password flow
+
+What the system allows, all **verified** in Apple's documentation unless
+marked:
+
+| Question | Answer | Source |
+|---|---|---|
+| Can the user fill a password for a host the app has no associated domain for? | Yes, manually. "The key icon gives users access to all the credentials saved on the device, while the QuickType bar includes any credentials for your associated domains." | [About the Password AutoFill workflow](https://developer.apple.com/documentation/security/about-the-password-autofill-workflow) |
+| Can the app get one-tap suggestions for arbitrary SSH hosts? | No. Suggestions are limited to associated domains, and the system fetches `apple-app-site-association` from each one, so only domains the developer controls qualify. | [Password AutoFill](https://developer.apple.com/documentation/security/password-autofill) |
+| Would associating `ownterm.app` help? | No. It would only suggest credentials saved under `ownterm.app`, which is wrong for per-host passwords. | inference from the above |
+| Can the app save a host's password into Apple Passwords? | No. The save prompt, `SecAddSharedWebCredential`, and the newer `ASCredentialDataManager.save` (iOS 26.2) all require the domain to be an associated domain of the app. | [WWDC18 session 204](https://developer.apple.com/videos/play/wwdc2018/204/), [SecAddSharedWebCredential](https://developer.apple.com/documentation/security/secaddsharedwebcredential(_:_:_:_:)), [ASCredentialDataManager](https://developer.apple.com/documentation/authenticationservices/ascredentialdatamanager/save(password:for:title:anchor:)) |
+| Can the app open a Passwords entry or read entries? | No public API or URL scheme was found. | [ASSettingsHelper](https://developer.apple.com/documentation/authenticationservices/assettingshelper); absence is an **assumption** |
+| Which views can receive a fill? | `UITextField`, `UITextView`, and custom `UITextInput` views. | [Enabling Password AutoFill on a text input view](https://developer.apple.com/documentation/security/enabling-password-autofill-on-a-text-input-view) |
+| What must the app do during Face ID? | The app resigns active while the system authenticates. The password field must stay on screen or the fill fails. | workflow document above |
+
+Options:
+
+| | A. Native password sheet | B. Fill into the terminal view |
+|---|---|---|
+| How | When the server asks for a password, show a sheet with a read-only user and host line and a `SecureField` with content type `.password`. | Let the terminal's `UITextInput` view receive the fill at a shell-style prompt. |
+| Pros | Documented path. The password never enters the terminal buffer. Works for password auth, keyboard-interactive prompts with echo off, and key passphrases. | No extra UI. |
+| Cons | One more sheet. | AutoFill heuristics expect form fields (**assumption** that it would work at all). The terminal cannot reliably know a prompt is a password prompt. |
+
+**Recommendation: option A.** The app saves nothing to Apple Passwords and
+reads nothing from it. It offers its own optional save.
+
+Exact user steps, first connection with a password stored in Apple Passwords:
+
+1. Before connecting, once: the user adds an entry in the Passwords app with
+   the host name as the website, plus user name and password. OwnTerm's host
+   editor explains this. Whether Passwords accepts a bare host name or IP
+   address as the website is an **assumption** (spike S3).
+2. The user taps the host in OwnTerm. The server requests a password and the
+   password sheet appears with the keyboard up.
+3. The user taps the key icon above the keyboard, or "Passwords".
+4. Face ID or Touch ID.
+5. The system's password list appears with no suggestion for this host. The
+   user types part of the host name in its search field and taps the entry.
+6. The field is filled. The user taps Connect.
+7. After a successful login, OwnTerm asks once: "Save this password in
+   OwnTerm?" If yes, it is stored in the app's Keychain behind Face ID
+   (section 4.6), and later connections need only Face ID.
+
+Steps 3 to 6 on the current iOS are **assumptions** until spike S3 is run on
+a device; the documentation confirms the capability, not the exact taps.
+
+Risks: step 5 costs a search each time unless the user accepts the OwnTerm
+save; users may expect OwnTerm to write to Apple Passwords, which it cannot.
+The host editor states this plainly.
+
+Fallback: if S3 shows AutoFill is unreliable for such a field, the sheet
+still works with paste and with the app's own Keychain.
+
+### 4.6 Storage and sync
+
+| Data | Options considered | Recommendation |
+|---|---|---|
+| Hosts, settings | SwiftData; SQLite via GRDB; Codable JSON files | **JSON files** in Application Support with file protection `completeUntilFirstUserAuthentication`. The data is a few kilobytes. No schema migrations framework, easy to test, easy to export. |
+| Known hosts | Same store as hosts; OpenSSH `known_hosts` file format | **JSON file**, one record per host and port with key type, fingerprint and first-seen date. Import and export in OpenSSH format is later work. |
+| Software private keys (Ed25519, imported RSA and ECDSA) | Keychain generic password items; files | **Keychain**, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, with optional `.userPresence` per key. |
+| Hardware-bound keys | Secure Enclave P-256; none | **Secure Enclave P-256 is the default for keys generated in the app.** The public key is `ecdsa-sha2-nistp256`. |
+| Saved passwords | Keychain; Apple Passwords (not possible, section 4.5) | **Keychain**, `WhenUnlockedThisDeviceOnly` with `.userPresence`. |
+| Tailscale node state | Files; Keychain through a custom state store | **Keychain**, `AfterFirstUnlockThisDeviceOnly`, never synchronised. |
+
+Facts behind these choices, **verified** in Apple's documentation:
+
+- The Secure Enclave supports only NIST P-256 for signing keys, cannot import
+  keys, and its stored representation works only on the same device
+  ([Protecting keys with the Secure Enclave](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave),
+  [Storing CryptoKit keys in the Keychain](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)).
+  A Secure Enclave key therefore never syncs. Each device has its own key and
+  the user authorises each on the server.
+- iOS 26 adds post-quantum Secure Enclave key types (ML-KEM, ML-DSA)
+  ([SecureEnclave.MLKEM768](https://developer.apple.com/documentation/cryptokit/secureenclave/mlkem768)).
+  SSH has no user-key type for them, so they are not used.
+- `kSecAttrSynchronizable` syncs Keychain items through iCloud Keychain
+  without CloudKit code, and cannot be combined with `ThisDeviceOnly`
+  ([kSecAttrSynchronizable](https://developer.apple.com/documentation/security/ksecattrsynchronizable)).
+- `.userPresence` accepts biometry or passcode and survives biometric
+  re-enrolment
+  ([userPresence](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/userpresence)).
+- `NSUbiquitousKeyValueStore` is limited to 1 MB and is not for sensitive data
+  ([NSUbiquitousKeyValueStore](https://developer.apple.com/documentation/foundation/nsubiquitouskeyvaluestore)).
+- SwiftData with CloudKit forbids unique constraints and allows only additive
+  schema changes once in production
+  ([Syncing model data](https://developer.apple.com/documentation/swiftdata/syncing-model-data-across-a-persons-devices)).
+
+The Secure Enclave signature is raw `r || s`; SSH needs the two values
+encoded as integers inside the signature blob. This conversion is standard
+but is an **assumption** here until a test signs against a real `sshd`.
+
+**iCloud sync is not in v1.** Reasons: the most valuable items either cannot
+sync (Secure Enclave keys, Tailscale node state) or should not sync without
+careful design (known hosts: syncing a poisoned entry spreads it). What is
+left, the host list, is small, and the cost is conflict handling and a second
+test device matrix.
+
+To keep sync cheap to add later, every record has a UUID and a modification
+date from the start, and the stores sit behind protocols (section 6). The
+likely later design is the host list in `NSUbiquitousKeyValueStore` or
+CloudKit, and opt-in `kSecAttrSynchronizable` for software keys.
+
+Risks: a user who loses their device loses Secure Enclave keys by design.
+The app says so when the key is created and offers a software Ed25519 key as
+the exportable alternative. Fallback: none needed; these are all system
+facilities.
+
+### 4.7 Minimum iOS version
+
+| | iOS 26.0 | iOS 18.0 |
+|---|---|---|
+| Reach (Apple, measured 7 June 2026, before iOS 27 shipped) | 79% of all iPhones, 68% of all iPads; 86% and 79% of devices from the last four years | Higher; Apple no longer publishes the figure |
+| Cost | One design system and one OS generation behind current to test | Two visual designs (before and after iOS 26's redesign) and more `#available` branches |
+| APIs gained | Current SwiftUI, Observation, CryptoKit | All essentials are present here too |
+
+Figures are **verified** at
+[developer.apple.com/support/app-store](https://developer.apple.com/support/app-store/).
+App Store uploads already require the iOS 26 SDK
+([upcoming requirements](https://developer.apple.com/news/upcoming-requirements/), **verified**).
+That iOS 27 is current and supports the same devices as iOS 26 is an
+**assumption** from press reports.
+
+**Recommendation: iOS 26.0 and iPadOS 26.0.** No dependency forces a higher
+floor: SwiftTerm needs iOS 14, the Go archive builds for iOS 12 and later, libtailscale's Swift package states iOS 17 (all **verified** in the
+respective repositories). The choice is about test effort for one developer.
+By a 2027 launch the share on iOS 26 or later will be higher than the June
+2026 figures (**assumption**).
+
+Risk: iPad reach is lower (68% in June 2026). Fallback: lower the floor to
+iOS 18 after launch if requests justify it; nothing in the architecture
+depends on iOS 26-only API.
+
+### 4.8 Platform facts the design relies on
+
+| Fact | Label |
+|---|---|
+| While an app is suspended the system may close its sockets; the advice is to close on background and reopen on foreground. | **verified** ([TN2277](https://developer.apple.com/library/archive/technotes/tn2277/_index.html)) |
+| `beginBackgroundTask` gives a short, finite time after backgrounding. OwnTerm uses it only to detach cleanly, never to stay connected. The usual figure of about 30 seconds is an **assumption**. | **verified** ([beginBackgroundTask](https://developer.apple.com/documentation/uikit/uiapplication/beginbackgroundtask(expirationhandler:))) |
+| `BGContinuedProcessingTask` (iOS 26) is for finite, user-started work with progress. It does not fit an idle SSH session and is not used. | **verified** ([Performing long-running tasks](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados)) |
+| App Review guideline 2.5.4 limits background modes to their intended purposes. OwnTerm declares no background modes. | **verified** ([guidelines](https://developer.apple.com/app-store/review/guidelines/)) |
+| Apps using standard encryption not provided by the OS (Go's crypto, WireGuard) must declare it, may need a yearly US self-classification report, and need a French declaration to distribute in France. | **verified** ([export compliance](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption)) |
+
+## Appendix A: Spikes
+
+### S1. Embedded Tailscale node on a physical device: not run
+
+This needs a Mac, Xcode and a physical iPhone, which the environment this
+plan was written in does not have. Nothing about it is proven.
+
+Steps:
+
+1. Build a Go archive for iOS containing `tsnet` and a function that dials
+   `host:22` and returns the server's SSH banner line. Follow the build
+   settings in libtailscale's `Makefile`.
+2. Minimal app: start the node, show the auth URL in
+   `ASWebAuthenticationSession`, sign in, then dial a tailnet host by its
+   MagicDNS short name.
+3. Record app memory (Xcode memory gauge) idle and while connected, and the
+   size the archive adds to a release build.
+4. Suspend test: background the app for 10 seconds, 5 minutes and 1 hour
+   with the device locked; then foreground and dial again. Repeat after
+   switching between Wi-Fi and cellular while suspended.
+5. Uninstall the Tailscale app and remove any VPN profile; repeat step 2.
+
+Pass criteria:
+
+- Sign-in completes inside the app and the sheet can be dismissed
+  automatically when the node reaches `Running`.
+- The SSH banner is read over a MagicDNS name with no Tailscale app
+  installed.
+- After each suspend case, a new dial succeeds within 5 seconds of
+  foregrounding, using rebind or, failing that, a node restart. Record which
+  was needed.
+- Memory stays under 150 MB on the oldest supported iPhone. Added download
+  size is under 25 MB.
+
+Fail: any case needs the user to sign in again, or a dial cannot succeed
+without relaunching the app.
+
+### S2. Selection and copy across tmux scrollback: partly run
+
+What was run: scripts against tmux 3.4 on Linux, driving a plain-mode client
+through a pseudo-terminal and a control-mode client through pipes, and
+inspecting the bytes. The pane was 40 columns by 10 rows with 200 numbered
+lines and one 100-character line in history. The scripts are not in the
+repository.
+
+| # | Observation | Result |
+|---|---|---|
+| 1 | Plain attach switches the outer terminal to the alternate screen | yes |
+| 2 | Plain attach delivers history | no: 7 of 200 lines, the visible ones |
+| 3 | Plain mode, full-width pane: a 100-character line is sent unbroken | yes, on first print and on attach redraw |
+| 4 | Plain mode, pane split to 19 columns: the same line | sent as separate rows with `CR LF` between them |
+| 5 | Plain mode: tmux copy-mode selection of the wrapped line, with `set-clipboard on` | OSC 52 reached the outer terminal; the line was joined |
+| 6 | Plain mode: OSC 52 emitted by a program in the pane, with `set-clipboard on` | forwarded |
+| 7 | Plain mode: tmux enables bracketed paste on the outer terminal | yes |
+| 8 | Control mode: `capture-pane -p -J -S -` | 200 of 200 lines; the long line as one line |
+| 9 | Control mode: the same without `-J` | long line split into rows |
+| 10 | Control mode: live output | `%output` with the program's bytes, octal-escaped, long line unbroken |
+| 11 | Control mode: OSC 52 from a program | present in `%output`; tmux also reports `%paste-buffer-changed` |
+| 12 | Control mode: resize from 40 to 80 columns | history reflowed; long line became one 80-column row plus remainder |
+| 13 | `capture-pane -e` keeps colour escapes | yes |
+| 14 | `new-session -A -s name` attaches if the session exists and creates it if not | yes |
+
+Limits: no real terminal emulator or touch selection was involved, only the
+byte streams a terminal would receive. tmux 3.2 was not tested. Control mode
+was not run over SSH.
+
+Still to do on device (milestone M2):
+
+1. Attach in control mode to a session with 5,000 lines of history,
+   including wrapped lines, wide characters and colours.
+2. Long-press in the visible area, drag upward past the top so the view
+   scrolls into history, release, and copy.
+3. Paste into Notes and compare with the source text.
+4. Repeat with a full-screen program (vim) open, then closed.
+5. Repeat in plain mode to confirm the documented limitation.
+
+Pass: the pasted text equals the source byte for byte apart from trailing
+spaces; wrapped lines have no inserted line breaks; scrolling while dragging
+is smooth.
+
+### S3. AutoFill for a host with no associated domain: not run
+
+Needs a physical device. Nothing about the exact interaction is proven; the
+capability itself is documented (section 4.5).
+
+Steps:
+
+1. In the Passwords app create three entries whose website is a public host
+   name, a MagicDNS short name, and an IPv4 address.
+2. Build a minimal app with no associated domains and a sheet containing a
+   read-only user label and a `SecureField` with content type `.password`.
+3. Present the sheet and focus the field. Tap the key icon or "Passwords",
+   authenticate, search for each entry and select it.
+4. Repeat with the same field type hosted over a terminal view that is first
+   responder before the sheet appears.
+5. Repeat with a third-party password manager enabled as an AutoFill
+   provider.
+
+Pass: all three entries can be created and filled; the fill lands in the
+field after Face ID with the sheet still present; no save prompt to Apple
+Passwords appears after dismissal. Record the tap count.
+
+Fail: Passwords rejects non-URL websites, or the key icon is not offered for
+the field. Then the host editor's guidance changes to match what is accepted
+and the app's own Keychain save becomes the primary path.
