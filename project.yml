@@ -67,6 +67,11 @@ targets:
         # true (docs/ARCHITECTURE.md, sections 4.8 and 9). App Store Connect then asks
         # which kind of encryption it is; see docs/RELEASING.md.
         ITSAppUsesNonExemptEncryption: true
+        # iOS asks the user before an app may reach the local network. Without this text the
+        # request is refused silently, and a LAN host then looks unreachable.
+        NSLocalNetworkUsageDescription: >-
+          OwnTerm connects to SSH servers on your local network, and its Tailscale node
+          uses the local network to reach your nearby devices directly.
         # Must be present, even empty, or iOS letterboxes the app into a legacy canvas.
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities: [arm64]

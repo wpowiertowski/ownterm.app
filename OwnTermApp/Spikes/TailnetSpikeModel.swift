@@ -1,0 +1,245 @@
+import BridgeKit
+import Foundation
+import Observation
+import UIKit
+
+/// Drives spike S1 (docs/ARCHITECTURE.md, Appendix A): start the embedded Tailscale node,
+/// sign in, dial a host, and record how the node behaves after the app was suspended.
+///
+/// The log is the spike's output: it is what gets copied into the architecture plan.
+@MainActor
+@Observable
+final class TailnetSpikeModel {
+    struct LogEntry: Identifiable {
+        let id = UUID()
+        let time: Date
+        let text: String
+    }
+
+    private(set) var status = TailnetStatus.stopped
+    private(set) var log: [LogEntry] = []
+    private(set) var busy = false
+    private(set) var lastBanner: SSHBannerResult?
+    private(set) var memoryFootprint: UInt64?
+
+    private let webAuth = WebAuthPresenter()
+    private var backgroundedAt: Date?
+    private var loggedState = ""
+
+    /// How long the node may take to reach `Running` after a restart.
+    private static let restartDeadline: Duration = .seconds(15)
+    /// The pass criterion of S1: a dial succeeds within this long after foregrounding.
+    private static let foregroundDialTimeout: Duration = .seconds(5)
+
+    // MARK: - Status
+
+    /// Polls the node while the screen is visible. Cancel the task to stop.
+    func poll() async {
+        append("device \(Device.model), iOS \(UIDevice.current.systemVersion), bridge \(Bridge.version)")
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    func refresh() async {
+        status = await TailnetSpike.status()
+        memoryFootprint = MemoryFootprint.current()
+        if status.state != loggedState {
+            loggedState = status.state
+            append("node state: \(status.state)\(status.error.map { " (\($0))" } ?? "")")
+        }
+        // There is no callback address: the sign-in is over when the node is running.
+        if status.isRunning, webAuth.isPresenting {
+            webAuth.dismiss()
+            append("signed in; sign-in sheet dismissed automatically")
+        }
+    }
+
+    // MARK: - Node actions
+
+    func start() async {
+        await perform("start node") {
+            try await TailnetSpike.start(stateDirectory: try Self.stateDirectory(), hostname: Self.hostname)
+        }
+    }
+
+    func stop() async {
+        await perform("stop node") { try await TailnetSpike.stop() }
+    }
+
+    func signOut() async {
+        await perform("sign out") { try await TailnetSpike.logout() }
+    }
+
+    func rebind() async {
+        await perform("rebind") { try await TailnetSpike.rebind() }
+    }
+
+    /// Opens the sign-in page, asking the control server for one first if the node has none.
+    func signIn() async {
+        if status.authURL == nil {
+            await perform("request sign-in page") { try await TailnetSpike.login() }
+            for _ in 0..<20 where status.authURL == nil {
+                try? await Task.sleep(for: .milliseconds(250))
+                await refresh()
+            }
+        }
+        guard let url = status.authURL else {
+            append("no sign-in page was offered")
+            return
+        }
+        append("presenting sign-in sheet")
+        webAuth.present(url) { [weak self] outcome in
+            self?.append("sign-in sheet closed: \(outcome)")
+        }
+    }
+
+    // MARK: - Dialling
+
+    func dial(host: String, viaTailnet: Bool) async {
+        let address = host.trimmingCharacters(in: .whitespaces)
+        guard !address.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        let result = await TailnetSpike.sshBanner(address: address, viaTailnet: viaTailnet)
+        lastBanner = result
+        append("dial \(address) \(route(viaTailnet)): \(describe(result))")
+    }
+
+    // MARK: - Suspend and resume
+
+    func enteredBackground() {
+        backgroundedAt = .now
+        append("app entered the background; node \(status.state)")
+    }
+
+    /// The recovery procedure of section 4.3: rebind, dial, and restart the node only if
+    /// that dial fails. The log lines starting with RESULT answer S1's suspend question.
+    func becameActive(host: String, viaTailnet: Bool, redial: Bool) async {
+        guard let backgroundedAt else { return }
+        self.backgroundedAt = nil
+        let away = Date.now.timeIntervalSince(backgroundedAt)
+        let clock = ContinuousClock()
+        let foregrounded = clock.now
+        func elapsed() -> String { "\((clock.now - foregrounded).formatted(.units(allowed: [.milliseconds], width: .narrow))) after foreground" }
+
+        append("app became active after \(Self.format(away)) away")
+        let address = host.trimmingCharacters(in: .whitespaces)
+        guard redial, !address.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+
+        if viaTailnet, status.started {
+            do {
+                try await TailnetSpike.rebind()
+                append("rebind done, \(elapsed())")
+            } catch {
+                append("rebind failed: \(error)")
+            }
+        }
+        var result = await TailnetSpike.sshBanner(address: address, viaTailnet: viaTailnet, timeout: Self.foregroundDialTimeout)
+        lastBanner = result
+        if result.succeeded {
+            append("RESULT after \(Self.format(away)) away: dial \(route(viaTailnet)) succeeded\(viaTailnet ? " after rebind" : ""), \(elapsed())")
+            return
+        }
+        append("dial \(route(viaTailnet)) failed, \(elapsed()): \(result.error ?? "unknown error")")
+        guard viaTailnet else {
+            append("RESULT after \(Self.format(away)) away: direct dial failed")
+            return
+        }
+
+        append("restarting the node")
+        do {
+            try await TailnetSpike.stop()
+            try await TailnetSpike.start(stateDirectory: try Self.stateDirectory(), hostname: Self.hostname)
+        } catch {
+            append("RESULT after \(Self.format(away)) away: node restart failed: \(error)")
+            return
+        }
+        let deadline = clock.now + Self.restartDeadline
+        await refresh()
+        while !status.isRunning, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(200))
+            await refresh()
+        }
+        guard status.isRunning else {
+            append("RESULT after \(Self.format(away)) away: node is \(status.state) after restart, \(elapsed()); a new sign-in may be needed")
+            return
+        }
+        result = await TailnetSpike.sshBanner(address: address, viaTailnet: true, timeout: Self.foregroundDialTimeout)
+        lastBanner = result
+        if result.succeeded {
+            append("RESULT after \(Self.format(away)) away: dial succeeded only after a node restart, \(elapsed())")
+        } else {
+            append("RESULT after \(Self.format(away)) away: dial failed even after a node restart: \(result.error ?? "unknown error")")
+        }
+    }
+
+    // MARK: - Log
+
+    var logText: String {
+        log.map { "\($0.time.formatted(.iso8601.time(includingFractionalSeconds: true)))  \($0.text)" }
+            .joined(separator: "\n")
+    }
+
+    func clearLog() {
+        log.removeAll()
+    }
+
+    private func append(_ text: String) {
+        let memory = MemoryFootprint.current().map { " [\(MemoryFootprint.format($0))]" } ?? ""
+        log.append(LogEntry(time: .now, text: text + memory))
+    }
+
+    private func perform(_ name: String, _ action: () async throws -> Void) async {
+        busy = true
+        defer { busy = false }
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            try await action()
+            append("\(name): done in \((clock.now - started).formatted(.units(allowed: [.milliseconds], width: .narrow)))")
+        } catch {
+            append("\(name) failed: \(error)")
+        }
+        await refresh()
+    }
+
+    private func route(_ viaTailnet: Bool) -> String { viaTailnet ? "through the tailnet" : "directly" }
+
+    private func describe(_ result: SSHBannerResult) -> String {
+        if let banner = result.banner {
+            return "\(banner) (connected in \(result.dialMillis) ms, banner after \(result.totalMillis) ms)"
+        }
+        return "failed after \(result.totalMillis) ms: \(result.error ?? "unknown error")"
+    }
+
+    private static func format(_ interval: TimeInterval) -> String {
+        Duration.seconds(interval).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow))
+    }
+
+    // MARK: - Node identity and storage
+
+    /// Name the node takes in the tailnet.
+    private static var hostname: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "ownterm-ipad" : "ownterm-iphone"
+    }
+
+    /// Where the node keeps its state during the spike. It holds the node's private key, so
+    /// it stays out of backups: a restored backup must not clone the node onto another
+    /// device. The Keychain replaces this directory after the spike (section 4.6).
+    private static func stateDirectory() throws -> URL {
+        var url = try FileManager.default
+            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "Tailnet", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        return url
+    }
+}

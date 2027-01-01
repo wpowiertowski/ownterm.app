@@ -5,12 +5,14 @@ Native SSH client for iPhone and iPad with built-in Tailscale, tmux-backed sessi
 
 - [Architecture plan](docs/ARCHITECTURE.md)
 - [Building and distributing](docs/RELEASING.md): running on a device, Xcode Cloud, TestFlight
+- [Running the device spikes](docs/SPIKES.md): the checks that need a physical iPhone
 
 ## Development
 
 Milestone M0 of the [architecture plan](docs/ARCHITECTURE.md#12-milestones) is the
 skeleton: a Swift package, the Go bridge, test servers and CI. Milestone M1 adds the app
-target, which so far only shows that it reaches the Go bridge.
+target. So far it shows that it reaches the Go bridge and carries the screens for the
+device spikes, among them an embedded Tailscale node.
 
 | Path | Contents |
 |---|---|
