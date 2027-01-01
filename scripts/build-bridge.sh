@@ -4,6 +4,12 @@
 #   scripts/build-bridge.sh host   Archive for this machine. Prints the directory that holds it
 #                                  as the last line of output; scripts/test.sh passes that to SwiftPM.
 #   scripts/build-bridge.sh ios    OwnTermBridge.xcframework for device and simulator (needs Xcode).
+#   scripts/build-bridge.sh ios-device
+#                                  The same xcframework with the device slice only. Enough for an
+#                                  archive, and a third of the build; Xcode Cloud uses it.
+#
+# The app target links the xcframework from Bridge/build/ (see project.yml), so build it
+# before building the app in Xcode.
 #
 # Output goes to Bridge/build/, which is not committed.
 set -euo pipefail
@@ -57,24 +63,26 @@ case "${1:-host}" in
     if [ -d "$dir" ]; then rm -rf "$staging"; else mv "$staging" "$dir"; fi
     echo "$dir"
     ;;
-  ios)
+  ios|ios-device)
     command -v xcodebuild >/dev/null || { echo "error: the ios build needs Xcode" >&2; exit 1; }
     rm -rf "$out/ios" "$out/OwnTermBridge.xcframework"
-    mkdir -p "$out/ios/device" "$out/ios/sim-arm64" "$out/ios/sim-x86_64" "$out/ios/sim"
+    mkdir -p "$out/ios/device"
     build_ios iphoneos arm64 "arm64-apple-ios$ios_min" "$out/ios/device/$lib"
-    build_ios iphonesimulator arm64 "arm64-apple-ios$ios_min-simulator" "$out/ios/sim-arm64/$lib"
-    build_ios iphonesimulator amd64 "x86_64-apple-ios$ios_min-simulator" "$out/ios/sim-x86_64/$lib"
-    lipo -create -output "$out/ios/sim/$lib" "$out/ios/sim-arm64/$lib" "$out/ios/sim-x86_64/$lib"
-    # Headers only, no module map: the Swift package's COwnTermBridge target provides the
-    # module. How the app target consumes this is settled in milestone M1.
-    xcodebuild -create-xcframework \
-      -library "$out/ios/device/$lib" -headers "$header_dir" \
-      -library "$out/ios/sim/$lib" -headers "$header_dir" \
-      -output "$out/OwnTermBridge.xcframework"
+    libraries=(-library "$out/ios/device/$lib")
+    if [ "$1" = ios ]; then
+      mkdir -p "$out/ios/sim-arm64" "$out/ios/sim-x86_64" "$out/ios/sim"
+      build_ios iphonesimulator arm64 "arm64-apple-ios$ios_min-simulator" "$out/ios/sim-arm64/$lib"
+      build_ios iphonesimulator amd64 "x86_64-apple-ios$ios_min-simulator" "$out/ios/sim-x86_64/$lib"
+      lipo -create -output "$out/ios/sim/$lib" "$out/ios/sim-arm64/$lib" "$out/ios/sim-x86_64/$lib"
+      libraries+=(-library "$out/ios/sim/$lib")
+    fi
+    # The library only, with no headers and no module map: the Swift package's COwnTermBridge
+    # target provides both, so there is one copy of the header and it cannot go stale.
+    xcodebuild -create-xcframework "${libraries[@]}" -output "$out/OwnTermBridge.xcframework"
     echo "built $out/OwnTermBridge.xcframework"
     ;;
   *)
-    echo "usage: $0 [host|ios]" >&2
+    echo "usage: $0 [host|ios|ios-device]" >&2
     exit 2
     ;;
 esac
