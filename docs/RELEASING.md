@@ -135,5 +135,6 @@ mentions is separate from App Store Connect and is not filed through it.
 - The build number comes from Xcode Cloud. Local builds are always build 1.
 - Build 1 of version 0.1.0 was archived on a Mac and uploaded with `xcodebuild` and an
   App Store Connect API key, before the Xcode Cloud workflow existed. When the workflow
-  is created, set its next build number to 2 or higher (in the workflow's settings in App
-  Store Connect), or its first upload is rejected as a duplicate.
+  is created, set its next build number above the last build uploaded this way (in the
+  workflow's settings in App Store Connect), or its first upload is rejected as a
+  duplicate.
