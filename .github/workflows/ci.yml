@@ -15,6 +15,15 @@ concurrency:
 
 env:
   SWIFT_IMAGE: swift:6.2-jammy
+  # The app target needs the iOS 27 SDK. Keep in step with the Xcode version chosen in the
+  # Xcode Cloud workflow (docs/RELEASING.md).
+  XCODE_VERSION: "27.2"
+  # Pinned, with a checksum, because the drift check compares generated output byte for
+  # byte and this tool generates the project the App Store build is compiled from.
+  # scripts/generate-project.sh reads the version from here. Bump both values together, in
+  # the same commit as the project regenerated with the new version.
+  XCODEGEN_VERSION: "2.49.1"
+  XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
 jobs:
   linux:
@@ -103,3 +112,54 @@ jobs:
           scripts/build-bridge.sh ios
           test -f Bridge/build/OwnTermBridge.xcframework/Info.plist
           find Bridge/build/OwnTermBridge.xcframework -name '*.a' -exec lipo -info {} \;
+
+  app:
+    name: iOS app (project drift, simulator build)
+    # GitHub's regular macOS image does not carry Xcode 27 yet; the xcode-27 image does.
+    # A separate job, so that the macOS job above keeps running if this image is unavailable.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Bridge/go.mod
+          cache: false
+
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
+
+      - name: Install XcodeGen ${{ env.XCODEGEN_VERSION }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "${XCODEGEN_SHA256}  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+      # `git status`, not `git diff`: regenerating can add files, such as a new shared
+      # scheme, and `git diff` does not see untracked files.
+      - name: Committed project matches project.yml
+        run: |
+          scripts/generate-project.sh
+          drift="$(git status --porcelain -- OwnTerm.xcodeproj OwnTermApp/Info.plist)"
+          if [ -n "$drift" ]; then
+            echo "::error::OwnTerm.xcodeproj is out of date. Run scripts/generate-project.sh and commit the result."
+            echo "$drift"
+            git diff -- OwnTerm.xcodeproj OwnTermApp/Info.plist
+            exit 1
+          fi
+
+      - name: Build the bridge xcframework
+        run: scripts/build-bridge.sh ios
+
+      # Builds the committed project, as Xcode Cloud does. Unsigned: CI holds no certificates.
+      - name: Build the app for the simulator
+        run: |
+          xcodebuild build -project OwnTerm.xcodeproj -scheme OwnTerm \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO

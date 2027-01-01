@@ -8,11 +8,13 @@ Native SSH client for iPhone and iPad with built-in Tailscale, tmux-backed sessi
 ## Development
 
 Milestone M0 of the [architecture plan](docs/ARCHITECTURE.md#12-milestones) is the
-skeleton: a Swift package, the Go bridge, test servers and CI. There is no app target yet.
+skeleton: a Swift package, the Go bridge, test servers and CI. Milestone M1 adds the app
+target, which so far only shows that it reaches the Go bridge.
 
 | Path | Contents |
 |---|---|
 | `Package.swift`, `Sources/`, `Tests/` | Swift modules, as laid out in section 5 of the plan |
+| `project.yml`, `OwnTerm.xcodeproj`, `OwnTermApp/` | The iOS app target. The project is generated from `project.yml` by XcodeGen and committed |
 | `Bridge/` | Go module that will hold the Tailscale node and SSH client, built as a C archive |
 | `Sources/COwnTermBridge/include/ownterm_bridge.h` | The bridge's C API, written by hand |
 | `Tests/Servers/` | Containerised SSH servers for integration tests; see its README |
@@ -22,7 +24,8 @@ skeleton: a Swift package, the Go bridge, test servers and CI. There is no app t
 swift test                  # pure Swift modules; needs only a Swift 6 toolchain
 scripts/test.sh             # everything, with the Go bridge linked in; also needs Go and a C compiler
 (cd Bridge && go test ./...)
-scripts/build-bridge.sh ios # OwnTermBridge.xcframework; needs Xcode
+scripts/build-bridge.sh ios # OwnTermBridge.xcframework; needs Xcode. Run before building the app
+scripts/generate-project.sh # OwnTerm.xcodeproj from project.yml; needs the pinned XcodeGen
 Tests/Servers/up.sh && Tests/Servers/smoke.sh   # needs Docker
 ```
 
@@ -30,5 +33,11 @@ Tests/Servers/up.sh && Tests/Servers/smoke.sh   # needs Docker
 `BridgeKit`, because the package links the bridge only when `OWNTERM_BRIDGE_LIB_DIR` is set,
 which the script does.
 
+To run the app, build the bridge once with `scripts/build-bridge.sh ios`, then open
+`OwnTerm.xcodeproj` and run the `OwnTerm` scheme. The app links
+`Bridge/build/OwnTermBridge.xcframework`, which is not committed; rebuild it whenever
+`Bridge/` changes.
+
 CI runs the Swift, Go and test-server steps on Linux. On macOS it runs the bridge tests and
-the iOS xcframework build.
+the iOS xcframework build, checks that the committed Xcode project matches `project.yml`,
+and builds the app for the simulator.

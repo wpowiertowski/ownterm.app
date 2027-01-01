@@ -1,0 +1,100 @@
+# Generates OwnTerm.xcodeproj (XcodeGen). The project is committed, because Xcode Cloud
+# builds from the committed project and has no XcodeGen step. After changing this file, or
+# adding, moving or removing a file under OwnTermApp/, run `xcodegen generate` with the
+# XcodeGen version pinned in .github/workflows/ci.yml and commit the result. CI's XcodeGen
+# drift check fails if the committed project is stale.
+name: OwnTerm
+
+options:
+  minimumXcodeGenVersion: "2.49.0"
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "27.0"
+
+configs:
+  Debug: debug
+  Release: release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # 0.x until the first App Store release. Xcode Cloud replaces the build number with its
+    # own counter (ci_scripts/ci_pre_xcodebuild.sh); MARKETING_VERSION is bumped by hand.
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+# The Swift modules of docs/ARCHITECTURE.md, section 5: the package at the repository root.
+packages:
+  OwnTerm:
+    path: .
+
+targets:
+  OwnTerm:
+    type: application
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: OwnTermApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ownterm
+        # The committed project must carry the team so that Xcode Cloud can sign.
+        # Automatic signing only: no profiles and no secrets in the repository.
+        DEVELOPMENT_TEAM: 6AS496S47T
+        CODE_SIGN_STYLE: Automatic
+        PRODUCT_NAME: OwnTerm
+        ENABLE_PREVIEWS: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        GCC_TREAT_WARNINGS_AS_ERRORS: YES
+        # iPhone and iPad (docs/ARCHITECTURE.md, assumption A2). On the target, not in the
+        # project settings above: XcodeGen writes its own target-level value, which wins.
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: OwnTermApp/Info.plist
+      properties:
+        CFBundleDisplayName: OwnTerm
+        LSRequiresIPhoneOS: true
+        # Version keys reference the build settings, so the Xcode Cloud build number reaches
+        # the app. XcodeGen would otherwise fill in literals.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The app ships its own encryption in the Go bridge (SSH now, WireGuard with the
+        # Tailscale node), which is standard but not provided by the system, so this is
+        # true (docs/ARCHITECTURE.md, sections 4.8 and 9). App Store Connect then asks
+        # which kind of encryption it is; see docs/RELEASING.md.
+        ITSAppUsesNonExemptEncryption: true
+        # Must be present, even empty, or iOS letterboxes the app into a legacy canvas.
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arm64]
+        # An upload with no orientations is rejected (ITMS-90474), and an iPad app that
+        # supports multitasking must declare all four.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    dependencies:
+      - package: OwnTerm
+        product: BridgeKit
+      # The Go bridge, built by `scripts/build-bridge.sh ios` and not committed. A static
+      # library: linked, never embedded.
+      - framework: Bridge/build/OwnTermBridge.xcframework
+        embed: false
+
+schemes:
+  OwnTerm:
+    build:
+      targets:
+        OwnTerm: all
+    run:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  OwnTerm's privacy manifest (App Store required-reason API policy).
+
+  - No tracking and no collected data: the app has no analytics and no server
+    of its own (docs/ARCHITECTURE.md, assumption A7).
+  - Required-reason APIs: the Go runtime inside the bridge reads the system
+    clock with mach_absolute_time to time its own scheduler and timers
+    (35F9.1). Check the archive again whenever the bridge gains a dependency:
+      nm -u Bridge/build/OwnTermBridge.xcframework/ios-arm64/libowntermbridge.a
+  - No two hyphens in a row inside this comment: XML forbids it.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+</dict>
+</plist>
