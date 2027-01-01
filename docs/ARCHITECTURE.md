@@ -7,6 +7,36 @@ OwnTerm is a native SSH client for iPhone and iPad. This document records what
 it is for, the technical decisions behind it, how the code will be organised,
 and the order in which it will be built.
 
+## Summary
+
+Recommended stack:
+
+| Area | Choice |
+|---|---|
+| UI | SwiftUI app; UIKit terminal view |
+| Terminal engine | SwiftTerm (MIT), behind a `TerminalEngine` protocol |
+| SSH | Go `golang.org/x/crypto/ssh` (BSD-3-Clause) |
+| Tailscale | `tsnet` (BSD-3-Clause) in the same Go archive as SSH, exposed to Swift through a small C API owned by this project |
+| tmux | Control mode on tmux 3.2 or later; plain `tmux new-session -A` on older tmux; plain shell with a warning when tmux is absent |
+| Passwords | Native secure-field sheet, filled by the user through the system AutoFill key; optional save to the app's Keychain. The app cannot read from or write to Apple Passwords. |
+| Keys | Secure Enclave P-256 by default; software Ed25519 and imported keys in the Keychain |
+| Storage | Keychain for secrets, JSON files for hosts, settings and known hosts; no iCloud sync in v1 |
+| Minimum OS | iOS 26.0 and iPadOS 26.0 |
+
+What is proven and what is not:
+
+- **tested:** tmux control mode delivers full scrollback with wrapped lines
+  intact, and plain mode does not (spike S2, byte-level, tmux 3.4 on Linux).
+- **verified** from current sources: library features, licences and
+  maintenance; what AutoFill and the Keychain allow; tsnet's login, state
+  store and MagicDNS behaviour.
+- **not proven:** everything that needs a physical device. That is the
+  embedded Tailscale node surviving suspend and resume, its memory and size,
+  touch selection quality in SwiftTerm, and the exact AutoFill interaction.
+  Milestones M1 and M2 exist to settle these before anything else is built.
+
+The three largest risks are listed in [section 13](#13-risks-and-open-questions).
+
 ## How to read this document
 
 Every key claim carries one of three labels:
@@ -21,6 +51,8 @@ A claim with no label is a design choice, not a statement of fact.
 
 ## Contents
 
+[Summary](#summary)
+
 1. [Goals](#1-goals)
 2. [Constraints](#2-constraints)
 3. [Assumptions](#3-assumptions)
@@ -31,11 +63,11 @@ A claim with no label is a design choice, not a statement of fact.
 8. [Data flow](#8-data-flow)
 9. [Security model](#9-security-model)
 10. [Testing strategy](#10-testing-strategy)
+11. [v1 scope](#11-v1-scope)
+12. [Milestones](#12-milestones)
+13. [Risks and open questions](#13-risks-and-open-questions)
 
 [Appendix A: Spikes](#appendix-a-spikes)
-
-Later sections are added by the pull request stacked on this one: v1 scope,
-milestones, risks and the summary.
 
 ## 1. Goals
 
@@ -1196,6 +1228,197 @@ with Docker on every pull request. A macOS job builds the bridge xcframework
 and the app and runs the terminal and UI layers on a simulator. Device tests
 are manual. No CI exists in the repository yet; setting it up is part of
 milestone M0.
+
+## 11. v1 scope
+
+### In scope
+
+| Area | v1 includes |
+|---|---|
+| Hosts | Add, edit, delete, reorder. Per host: name, address, port, user, transport (direct or tailnet), key or password, one optional jump host, tmux session name, tmux mode override |
+| Connection | Direct TCP and tailnet. Automatic reconnect and reattach as in section 7 |
+| Authentication | Public key (Secure Enclave P-256, Ed25519, imported RSA and ECDSA), password, keyboard-interactive, Tailscale SSH including check mode |
+| Host keys | Trust on first use with prompt, hard block on change, per-host forget |
+| tmux | Control mode with windows as tabs, one pane visible at a time with a pane switcher, history sync on attach, flow control. Plain-mode and no-tmux fallbacks |
+| Terminal | xterm-256color and true colour, scrollback, resize, font size, a small set of themes, light and dark |
+| Copy and paste | Touch and pointer selection across scrollback, wrapped-line joining, bracketed paste, paste confirmation, OSC 52 write |
+| Keyboard | Accessory bar (Esc, Ctrl, Tab, arrows, paste), hardware keyboard with the shortcuts in section 8 |
+| Tailscale | Sign in and out, status, key expiry warning, dial by MagicDNS name, one tailnet at a time |
+| Passwords | Password sheet with AutoFill, optional save to the app's Keychain |
+| Keys | Generate, import from pasteboard or Files, show and copy public key, delete |
+| Devices | iPhone and iPad, all orientations, iPad multitasking sizes, one session window per scene |
+| Other | Licence notices, optional app lock, VoiceOver labels on all non-terminal UI |
+
+### Out of scope for v1
+
+| Not in v1 | Note |
+|---|---|
+| iCloud sync of anything | Design allows it later (section 4.6) |
+| Writing to or reading from Apple Passwords | Not possible for arbitrary hosts (section 4.5) |
+| Mosh, Eternal Terminal | tmux plus reconnect covers the need |
+| SFTP, SCP, file browser | |
+| Port forwarding (local, remote, dynamic) | The SSH library supports it; no UI in v1 |
+| Agent forwarding | Also a security decision (T8) |
+| More than one jump host per connection | |
+| FIDO security-key (`sk-`) keys, OpenSSH certificates | The library supports both; no UI in v1 |
+| Native rendering of tmux split layouts | One pane at a time in v1 |
+| Multiple tailnets, exit nodes, subnet-router settings, Taildrop, Funnel | Subnet routes advertised to the node may work but are untested |
+| Headscale and other custom control servers | Hidden setting at most; unsupported |
+| Background connections, notifications on output, Live Activities | Excluded by constraint C2 |
+| Snippets, macros, command palette, automation, Shortcuts actions | |
+| Session recording, writing scrollback to disk | |
+| Sixel, Kitty and iTerm2 inline images | |
+| Custom fonts and theme import | |
+| Telnet, serial, local shell | |
+| Mac Catalyst, visionOS, watchOS, widgets | |
+| Import of `~/.ssh/config`, `known_hosts`; export of hosts | Import of keys only |
+| Localisation | English only |
+| Accounts, subscriptions, in-app purchase | Business model undecided (A8) |
+
+## 12. Milestones
+
+Ordered so that the parts most likely to invalidate the plan are proven
+first. Each milestone ends with its acceptance criteria met on a physical
+device unless stated. No dates are given; M1 and M2 decide whether the rest
+of the plan stands.
+
+### M0. Skeleton
+
+Repository layout from section 5, empty packages, Go module, build script
+for the bridge xcframework, CI with the Linux job, container images for
+`sshd-tmux-current` and `sshd-no-tmux`.
+
+Accepted when: a pull request runs `swift test` and `go test` in CI and a
+trivial bridge function is called from a Swift test on macOS.
+
+### M1. Go bridge on a device: Tailscale and SSH
+
+The highest-risk milestone. Builds spike S1 into the first real version of
+the bridge.
+
+Accepted when:
+
+- All pass criteria of spike S1 are met and the measurements are recorded in
+  this document.
+- A test app connects over the tailnet by MagicDNS name and over direct TCP,
+  authenticates with a key and with a password, and streams a PTY.
+- Node state is stored in the Keychain and survives an app relaunch without
+  a new sign-in.
+- Throughput: `cat` of a 50 MB file reaches the Swift callback at 10 MB/s or
+  more on the oldest supported iPhone.
+- Tailscale log upload is confirmed off by inspecting traffic.
+- Spike S3 (AutoFill) has been run and its result recorded. It is
+  independent of the bridge and takes under a day, so it is done here to
+  remove the unknown early.
+
+If it fails: fall back to libtailscale with libssh2 (sections 4.2 and 4.3),
+or, if tsnet itself cannot recover from suspend, restart the node on every
+foreground and measure the delay.
+
+### M2. Terminal, tmux control mode, copy and paste
+
+Accepted when:
+
+- Integration scenarios 3, 6 and 7 in section 10 pass in CI.
+- Spike S2's device steps pass: selection from the screen into scrollback,
+  copy, and byte-exact paste.
+- vim, htop and a shell with a long wrapped command line survive detach and
+  reattach with the correct screen and modes.
+- The assumptions in section 4.4 and section 8 about `tmux -C new-session
+  -A`, `send-keys -H` and `paste-buffer -p` are each replaced by a test.
+- Plain-mode and no-tmux fallbacks are selected automatically against the
+  matching containers.
+
+If it fails on selection quality: fix in a SwiftTerm fork or subclass first;
+switch to libghostty-vt only if that is not enough. If it fails on control
+mode: ship plain mode only (section 4.4 fallback).
+
+### M3. Connection state machine
+
+Accepted when:
+
+- Every transition in section 7 has a unit test with fake transport and
+  clock.
+- Integration scenarios 2, 4 and 5 pass in CI.
+- On a device: after 1 hour suspended and a Wi-Fi to cellular switch, the
+  same tmux session is shown within 5 seconds of foregrounding with no user
+  input, for a tailnet host and a public host, 10 times out of 10.
+- With the Tailscale key expired (forced in the admin console), the app
+  shows the sign-in sheet and then continues to the host.
+
+### M4. Credentials
+
+Accepted when:
+
+- Secure Enclave and Ed25519 keys can be generated; RSA, ECDSA and Ed25519
+  keys can be imported; each authenticates against the matching container.
+- Keyboard-interactive with two prompts passes against `sshd-2fa`.
+- Known-hosts behaviour matches section 7, including the changed-key block.
+- The password sheet works with AutoFill as recorded in S3, and the optional
+  Keychain save works with Face ID.
+- One jump host works with separate host key checks.
+
+### M5. App
+
+Host list and editor, settings, Tailscale screen, key management, iPad
+layouts, accessory bar, hardware shortcuts, themes, app lock, licence
+notices, VoiceOver labels.
+
+Accepted when: every item in the v1 scope table is usable, the UI test
+suite passes on iPhone and iPad simulators, and the device checklist in
+section 10 passes.
+
+### M6. Release
+
+Accepted when: export compliance documentation is filed; the privacy label
+is set; Tailscale has been asked about naming; a TestFlight build has been
+used daily by the developer for two weeks with no lost session; the build is
+approved by App Review.
+
+## 13. Risks and open questions
+
+### Risks
+
+| # | Risk | Likelihood | Impact | Response |
+|---|---|---|---|---|
+| R1 | The embedded Tailscale node does not recover cleanly after iOS suspends the app, or uses too much memory | Medium | High: goals 1 and 3 together | M1 first. Fallback: restart the node on foreground; accept a slower reconnect. |
+| R2 | The tmux control-mode client is larger or more fragile than estimated (alternate screen restore, modes, flow control) | Medium | High: goal 2 | Pure Swift package tested against real tmux in CI from the start. Fallback: plain mode only. |
+| R3 | SwiftTerm's touch selection is not good enough and needs substantial rework | Medium | Medium to high: goal 2 | Budget for it in M2. Fallback: libghostty-vt with an own renderer. |
+| R4 | The custom Go bridge becomes a maintenance burden: tsnet has no API stability promise, and Go on iOS is a second toolchain | Medium | Medium | Keep the C API narrow, pin versions, upgrade deliberately, test on Linux in CI. |
+| R5 | App Review objects (embedded networking stack, encryption, use of the Tailscale name) | Low to medium | High | Precedent appears to exist (**assumption**). No background modes, no VPN entitlement. Ask Tailscale about naming before submission. |
+| R6 | AutoFill for arbitrary hosts is clumsier in practice than the documentation suggests | Medium | Low to medium: goal 4 | S3 early. The app's own Keychain save makes repeat connections one Face ID. |
+| R7 | Binary size near or above expectations from the Go archive | Medium | Low | Measure in M1; strip unused tsnet features with build tags. |
+| R8 | Users with tmux older than 3.2 get a visibly weaker product | Low | Low | Clear in-app explanation; current distributions all ship 3.2 or later except RHEL 8. |
+| R9 | Solo developer: a single person owns Swift, Go, a protocol client and release work | High | Medium | Small v1, milestones that each leave something usable, no date commitments before M2. |
+
+### Open questions
+
+Questions the plan cannot answer without a device or an outside party:
+
+1. Does a tsnet node resume after a long suspend with a rebind, or does it
+   need a restart? How long does each take? (M1)
+2. How much memory and download size does the bridge add? (M1)
+3. Does the Passwords app accept a bare host name, a MagicDNS short name and
+   an IP address as an entry's website, and how many taps does a fill take?
+   (S3)
+4. Is SwiftTerm's Metal renderer fast enough on the oldest supported iPhone,
+   and does selection auto-scroll work well? (M2)
+5. Does Tailscale permit "Tailscale" in the app's description, and on what
+   terms? Does an embedded node count against a tailnet's device limit?
+   (ask Tailscale)
+6. Which switch reliably disables tsnet log upload in an embedded build? (M1)
+7. Is a French encryption declaration worth filing for v1, or should France
+   be excluded at first? (decision)
+
+### Decisions needed from the project owner
+
+| # | Decision | Recommended | What changes if not |
+|---|---|---|---|
+| D1 | Accept Go as a second language, with a project-owned bridge for SSH and Tailscale | Yes | Pure Swift means swift-nio-ssh (no RSA keys, no keyboard-interactive) or a C library, plus libtailscale as shipped with node state in files |
+| D2 | tmux control mode as the primary integration, showing one pane at a time in v1 | Yes | Plain mode only: much less code, but no native selection into scrollback |
+| D3 | Minimum iOS 26 | Yes | iOS 18 adds reach, mainly on iPad, and a second UI style to test |
+| D4 | Secure Enclave keys by default and no iCloud sync in v1 | Yes | Sync in v1 adds conflict handling and rules out Secure Enclave as the default |
+| D5 | Confirm the app stays open source under MIT (assumption A1), and whether France is in the first release | Confirm | A closed-source app changes nothing technically; the French declaration is paperwork only |
 
 ## Appendix A: Spikes
 
