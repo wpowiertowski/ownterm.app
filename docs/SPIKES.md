@@ -9,7 +9,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 
 | Spike | Screen | Status |
 |---|---|---|
-| S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular needed a node restart and took 10.7 seconds; the fix for that and the 1-hour suspend are still to run. |
+| S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. The 1-hour suspend is still to run. |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Built. Not yet run on a device. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
