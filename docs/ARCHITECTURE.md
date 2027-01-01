@@ -108,7 +108,7 @@ they are widely repeated.
 | 4.4 | tmux integration | Control mode, with plain mode as automatic fallback | Plain mode only |
 | 4.5 | Password flow | Native secure field, filled by the user through the AutoFill key; optional save to the app's Keychain | Same, without AutoFill guidance |
 | 4.6 | Storage and sync | Keychain for secrets, JSON files for the rest, no iCloud sync in v1 | none needed |
-| 4.7 | Minimum iOS | iOS 26.0 | iOS 18 |
+| 4.7 | Minimum iOS | iOS 27.0 (decided) | iOS 26 |
 
 ### 4.1 Terminal engine
 
@@ -475,28 +475,35 @@ facilities.
 
 ### 4.7 Minimum iOS version
 
-| | iOS 26.0 | iOS 18.0 |
-|---|---|---|
-| Reach (Apple, measured 7 June 2026, before iOS 27 shipped) | 79% of all iPhones, 68% of all iPads; 86% and 79% of devices from the last four years | Higher; Apple no longer publishes the figure |
-| Cost | One design system and one OS generation behind current to test | Two visual designs (before and after iOS 26's redesign) and more `#available` branches |
-| APIs gained | Current SwiftUI, Observation, CryptoKit | All essentials are present here too |
+**Decided by the project owner: iOS 27.0 and iPadOS 27.0.**
 
-Figures are **verified** at
-[developer.apple.com/support/app-store](https://developer.apple.com/support/app-store/).
-App Store uploads already require the iOS 26 SDK
-([upcoming requirements](https://developer.apple.com/news/upcoming-requirements/), **verified**).
-That iOS 27 is current and supports the same devices as iOS 26 is an
-**assumption** from press reports.
+| | iOS 27.0 (chosen) | iOS 26.0 | iOS 18.0 |
+|---|---|---|---|
+| Reach | Not published by Apple yet | 79% of all iPhones and 68% of all iPads on 7 June 2026, before iOS 27 shipped | Higher; no longer published |
+| Test effort | One OS generation, one design system | Two OS generations | Two visual designs (before and after iOS 26's redesign) and more `#available` branches |
+| APIs | Everything current, no availability checks | All essentials present | All essentials present |
 
-**Recommendation: iOS 26.0 and iPadOS 26.0.** No dependency forces a higher
-floor: SwiftTerm needs iOS 14, the Go archive builds for iOS 12 and later, libtailscale's Swift package states iOS 17 (all **verified** in the
-respective repositories). The choice is about test effort for one developer.
-By a 2027 launch the share on iOS 26 or later will be higher than the June
-2026 figures (**assumption**).
+The iOS 26 figures are **verified** at
+[developer.apple.com/support/app-store](https://developer.apple.com/support/app-store/);
+that page showed no iOS 27 figures on 2027-01-01. That iOS 27 shipped in
+September 2026 and runs on the same devices as iOS 26 is an **assumption**
+from press reports; if it holds, the chosen floor excludes no hardware that
+an iOS 26 floor would include, only users who have not updated.
 
-Risk: iPad reach is lower (68% in June 2026). Fallback: lower the floor to
-iOS 18 after launch if requests justify it; nothing in the architecture
-depends on iOS 26-only API.
+Reasons: it minimises test effort for one developer, and the app is new, so
+there is no installed base on older systems to keep.
+
+No dependency needs this floor: SwiftTerm needs iOS 14, the Go archive builds
+for iOS 12 and later, and libtailscale's Swift package states iOS 17 (all
+**verified** in the respective repositories). App Store uploads currently
+require at least the iOS 26 SDK
+([upcoming requirements](https://developer.apple.com/news/upcoming-requirements/), **verified**);
+a deployment target of 27 means building with the iOS 27 SDK.
+
+Risk: smaller reach at launch, more so on iPad, where adoption of new
+releases has been slower. Fallback: lower the floor to iOS 26 if requests
+justify it. The architecture does not depend on iOS 27-only API, and any use
+of one must stay optional to keep that fallback open.
 
 ### 4.8 Platform facts the design relies on
 
