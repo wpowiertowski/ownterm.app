@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- OwnTerm app icon: a house holding the prompt chevron and a block cursor of the same
+       height, in the Monokai Pro palette. The master for
+       OwnTermApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png: render it at
+       1024 x 1024 with no alpha channel. Stroke 68; the gap between chevron tip and cursor
+       is half the stroke. -->
+  <defs>
+    <radialGradient id="bg" cx="512" cy="360" r="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#403E41"/>
+      <stop offset="0.5" stop-color="#2D2A2E"/>
+      <stop offset="1" stop-color="#19181A"/>
+    </radialGradient>
+    <linearGradient id="house" x1="512" y1="170" x2="512" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFD866"/>
+      <stop offset="1" stop-color="#FC9867"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <path d="M512 206 L796 444 L796 786 L228 786 L228 444 Z" fill="url(#house)" stroke="url(#house)" stroke-width="72" stroke-linejoin="round"/>
+  <path d="M372 520 L478 612 L372 704" fill="none" stroke="#2D2A2E" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="546" y="486" width="112" height="252" rx="14" fill="#2D2A2E"/>
+</svg>

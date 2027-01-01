@@ -1,6 +1,8 @@
 # OwnTerm architecture plan
 
-Status: proposal, not yet implemented. No app code exists.
+Status: milestone M0 is complete and M1 has started. The repository holds the module
+skeleton, the Go bridge's call path, an app target that reaches it, test servers and CI.
+No feature is implemented yet.
 Last updated: 2027-01-01.
 
 OwnTerm is a native SSH client for iPhone and iPad. This document records what
@@ -1229,8 +1231,9 @@ above are manual.
 GitHub Actions. A Linux job runs the unit, bridge and integration layers
 with Docker on every pull request. A macOS job builds the bridge xcframework
 and the app and runs the terminal and UI layers on a simulator. Device tests
-are manual. No CI exists in the repository yet; setting it up is part of
-milestone M0.
+are manual. The Linux job, the bridge tests on macOS and an unsigned simulator build of
+the app exist since M0 and M1; the terminal and UI layers join with the milestones that
+add them. Xcode Cloud builds the TestFlight archives ([RELEASING.md](RELEASING.md)).
 
 ## 11. v1 scope
 
@@ -1243,7 +1246,7 @@ milestone M0.
 | Authentication | Public key (Secure Enclave P-256, Ed25519, imported RSA and ECDSA), password, keyboard-interactive, Tailscale SSH including check mode |
 | Host keys | Trust on first use with prompt, hard block on change, per-host forget |
 | tmux | Control mode with windows as tabs, one pane visible at a time with a pane switcher, history sync on attach, flow control. Plain-mode and no-tmux fallbacks |
-| Terminal | xterm-256color and true colour, scrollback, resize, font size, a small set of themes, light and dark |
+| Terminal | xterm-256color and true colour, scrollback, resize, font size, a small set of themes, light and dark. The default theme uses the Monokai Pro palette, as the project owner chose; the app icon and accent colours follow it |
 | Copy and paste | Touch and pointer selection across scrollback, wrapped-line joining, bracketed paste, paste confirmation, OSC 52 write |
 | Keyboard | Accessory bar (Esc, Ctrl, Tab, arrows, paste), hardware keyboard with the shortcuts in section 8 |
 | Tailscale | Sign in and out, status, key expiry warning, dial by MagicDNS name, one tailnet at a time |
@@ -1291,6 +1294,8 @@ device unless stated. No dates are given; M1 and M2 decide whether the rest
 of the plan stands.
 
 ### M0. Skeleton
+
+Done.
 
 Repository layout from section 5, empty packages, Go module, build script
 for the bridge xcframework, CI with the Linux job, container images for
