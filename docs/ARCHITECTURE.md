@@ -21,7 +21,7 @@ Recommended stack:
 | Passwords | Native secure-field sheet, filled by the user through the system AutoFill key; optional save to the app's Keychain. The app cannot read from or write to Apple Passwords. |
 | Keys | Secure Enclave P-256 by default; software Ed25519 and imported keys in the Keychain |
 | Storage | Keychain for secrets, JSON files for hosts, settings and known hosts; no iCloud sync in v1 |
-| Minimum OS | iOS 26.0 and iPadOS 26.0 |
+| Minimum OS | iOS 27.0 and iPadOS 27.0 (decided by the project owner) |
 
 What is proven and what is not:
 
@@ -1416,9 +1416,8 @@ Questions the plan cannot answer without a device or an outside party:
 |---|---|---|---|
 | D1 | Accept Go as a second language, with a project-owned bridge for SSH and Tailscale | Yes | Pure Swift means swift-nio-ssh (no RSA keys, no keyboard-interactive) or a C library, plus libtailscale as shipped with node state in files |
 | D2 | tmux control mode as the primary integration, showing one pane at a time in v1 | Yes | Plain mode only: much less code, but no native selection into scrollback |
-| D3 | Minimum iOS 26 | Yes | iOS 18 adds reach, mainly on iPad, and a second UI style to test |
-| D4 | Secure Enclave keys by default and no iCloud sync in v1 | Yes | Sync in v1 adds conflict handling and rules out Secure Enclave as the default |
-| D5 | Confirm the app stays open source under MIT (assumption A1), and whether France is in the first release | Confirm | A closed-source app changes nothing technically; the French declaration is paperwork only |
+| D3 | Secure Enclave keys by default and no iCloud sync in v1 | Yes | Sync in v1 adds conflict handling and rules out Secure Enclave as the default |
+| D4 | Confirm the app stays open source under MIT (assumption A1), and whether France is in the first release | Confirm | A closed-source app changes nothing technically; the French declaration is paperwork only |
 
 ## Appendix A: Spikes
 
