@@ -1010,14 +1010,15 @@ M3.
 
 | Asset | Where it lives | Protection |
 |---|---|---|
-| SSH private keys (software) | Keychain | `WhenUnlockedThisDeviceOnly`; optional Face ID or passcode per use; never written to files, logs or the pasteboard except by explicit export |
+| SSH private keys (software, "All my devices") | iCloud Keychain | `WhenUnlocked`, synchronisable; end-to-end encrypted by iCloud Keychain; app-level Face ID check before use; never written to files, logs or the pasteboard except by explicit export |
+| SSH private keys (software, "This device only") | Keychain | `WhenUnlockedThisDeviceOnly`; optional Face ID or passcode per use, enforced by the Keychain |
 | SSH private keys (Secure Enclave) | Secure Enclave | Cannot be exported by anyone, including the app |
-| Saved passwords | Keychain | `WhenUnlockedThisDeviceOnly` with user presence |
+| Saved passwords | iCloud Keychain when sync is on, otherwise device Keychain | Synchronisable with an app-level Face ID check; or `WhenUnlockedThisDeviceOnly` with user presence when sync is off |
 | Passwords in use | Memory | Held only until authentication ends, or for the process lifetime if the user declined to save and reconnects are needed; never logged |
 | Tailscale node key and state | Keychain | `AfterFirstUnlockThisDeviceOnly`; never synchronised |
-| Known host keys | App container file | File protection until first unlock; integrity matters more than secrecy |
+| Known host keys | iCloud Keychain when sync is on, otherwise device Keychain | Integrity matters more than secrecy; only devices in the user's Keychain circle can change them |
 | Terminal contents and scrollback | Memory | Not written to disk in v1; hidden in the app switcher snapshot when the user enables the setting |
-| Host list | App container file | File protection until first unlock; included in device backups |
+| Host list, settings, session records | App container files, mirrored to the user's private CloudKit database | File protection until first unlock; host names, user names and addresses in CloudKit encrypted fields; included in device backups |
 
 ### Trust boundaries
 
@@ -1031,6 +1032,14 @@ M3.
 - **The Go bridge** runs in the app's process with the app's privileges. It
   is trusted code, but it is given no secrets it does not need: private keys
   stay in Swift and the bridge receives signatures.
+- **iCloud** is trusted to the degree the user already trusts it with their
+  passwords. Secrets and known host keys use iCloud Keychain, which is
+  end-to-end encrypted (**assumption**, section 4.6). Host records use
+  CloudKit encrypted fields, which Apple can read unless the user has
+  Advanced Data Protection on (**assumption**).
+- **The user's other devices** in the same iCloud Keychain circle are
+  trusted as much as this one. A synced key is only as safe as the weakest
+  of them.
 - **Other apps** share only the pasteboard with OwnTerm.
 
 ### Threats and mitigations
@@ -1039,8 +1048,8 @@ M3.
 |---|---|---|---|
 | T1 | Machine-in-the-middle on first connection | The fingerprint is shown and must be accepted. For tailnet hosts the prompt also shows the tailnet node name the address belongs to. | Users accept prompts without checking. Inherent to trust on first use. |
 | T2 | Machine-in-the-middle on a later connection | A changed key blocks the connection with no bypass in the prompt (section 7). Automatic reconnects never accept keys. | A user can still remove the stored key and accept the new one. |
-| T3 | Stolen unlocked device | Keys and saved passwords can require Face ID or passcode per use. Secure Enclave keys cannot be copied off. Optional app lock on launch. | An attacker with the passcode can use everything. tmux sessions may still be open on servers. |
-| T4 | Stolen locked device or backup extraction | All secrets are `ThisDeviceOnly` and do not migrate to backups or other devices. | Host names and user names are in backups. |
+| T3 | Stolen unlocked device | Device-only keys and passwords can require Face ID or passcode per use, enforced by the Keychain. Synced secrets have an app-level Face ID check. Secure Enclave keys cannot be copied off. Optional app lock on launch. | An attacker with the passcode can use everything. The app-level check does not stop an attacker who can read the Keychain directly. tmux sessions may still be open on servers. |
+| T4 | Stolen locked device or backup extraction | Device-only secrets do not migrate to backups or other devices. Synced secrets are protected by iCloud Keychain. | Host names and user names are in backups. |
 | T5 | Malicious server output | The terminal engine is memory-safe Swift. OSC 52 writes follow a per-host policy with a size cap; OSC 52 reads are refused. Title and other reporting sequences that could echo attacker text back as input are disabled. | Engine bugs. A server can still fill the clipboard when the policy allows. |
 | T6 | Malicious pasteboard content | Multi-line or control-character pastes need confirmation when bracketed paste is off. Embedded bracketed-paste end markers are stripped. | A user confirms without reading. |
 | T7 | Password capture | Passwords are typed or filled into a system secure field, never into the terminal buffer. They are not logged and not kept after use unless saved. | A compromised server sees any password sent to it. Keys are preferred and the host editor says so. |
@@ -1050,6 +1059,9 @@ M3.
 | T11 | Supply chain | Few dependencies, all pinned by version and checksum (`Package.resolved`, `go.sum`). The Go bridge is built from source in CI, not downloaded as a binary. Dependency updates are reviewed changes. | A malicious upstream release that passes review. |
 | T12 | Data leaving the device unexpectedly | No analytics, no crash reporting service, no OwnTerm server. Tailscale log upload is turned off (**assumption**, section 4.3). The only connections are the user's hosts and, when enabled, Tailscale's control and relay servers. | Tailscale's servers learn the device's IP address and when it is online, as with the official client. |
 | T13 | Stale tmux client left attached | Clean detach on background (section 7). | If the detach cannot complete, the client stays until the server's SSH timeout. |
+| T14 | Apple Account takeover | Synced keys, passwords and known hosts are in iCloud Keychain, which needs an existing trusted device or the device passcode to join. "This device only" keys are unaffected. | An attacker who joins the Keychain circle obtains every synced key and could plant a known host key. Host records in CloudKit are readable with account access alone unless Advanced Data Protection is on. |
+| T15 | One of the user's devices is lost or compromised | Synced keys are listed with the hosts that use them, so the user knows what to rotate. Removing the device from the Apple Account stops further sync to it. | Keys already on that device stay usable until removed from each server's `authorized_keys`. Sync makes this exposure wider than with per-device keys. |
+| T16 | A bad record spreads through sync | Records are validated on merge. A synced known host key that differs from what a server presents blocks the connection; it never replaces trust silently. Key deletion needs confirmation. | An accidental host deletion propagates; recovery is re-entry. |
 
 ### Out of scope for the threat model
 
@@ -1061,8 +1073,9 @@ themselves.
 
 | Setting | Default |
 |---|---|
-| New key type | Secure Enclave P-256 |
-| Require Face ID to use a key | On for Secure Enclave keys, off for imported keys until the user enables it |
+| iCloud sync | On when iCloud and iCloud Keychain are available; one switch in Settings |
+| New key type | Ed25519 in iCloud Keychain ("All my devices") when sync is on; Secure Enclave P-256 when sync is off. The choice is shown at creation. |
+| Require Face ID to use a key | On for Secure Enclave keys and for synced keys (app-level check); off for imported device-only keys until the user enables it |
 | Unknown host key | Ask |
 | Changed host key | Block |
 | OSC 52 write | Allow, with on-screen notice |
@@ -1073,10 +1086,20 @@ themselves.
 ### Privacy and compliance
 
 - App Store privacy label: "Data Not Collected", which holds only while
-  assumption A7 and the log-upload switch hold.
+  assumption A7 and the log-upload switch hold. Data in the user's own
+  iCloud is not collected by the developer under Apple's definition, which
+  is about data the developer can access
+  ([App privacy details](https://developer.apple.com/app-store/app-privacy-details/), **verified**;
+  applying it to this case is an inference).
 - Export compliance: the app uses standard encryption that the OS does not
   provide (section 4.8). `ITSAppUsesNonExemptEncryption` is set accordingly
-  and the required documentation is filed before the first TestFlight build.
+  and the standard US documentation is filed before the first TestFlight
+  build.
+- Availability: France is excluded because it requires its own encryption
+  declaration. Before release the country list is checked once more, and
+  any other country or region that needs an extra filing, licence or local
+  representative is excluded too (assumption A11). Which those are beyond
+  France is an open question in section 13.
 - A licence notices screen lists every dependency, generated from
   `Package.resolved` and `go.sum` at build time.
 
@@ -1086,12 +1109,13 @@ themselves.
 
 | Layer | What it covers | Where it runs | Needs |
 |---|---|---|---|
-| Unit | `TmuxKit` parser (escapes, partial lines, interleaved replies and notifications), state machine transitions with fake transport and clock, reconnect policy, known-hosts logic, key and signature encoding, paste sanitising | Linux and macOS, `swift test` | nothing |
+| Unit | Record merge rules (later edit wins, tombstones, out-of-order arrival, key arriving after its host), `TmuxKit` parser (escapes, partial lines, interleaved replies and notifications), state machine transitions with fake transport and clock, reconnect policy, known-hosts logic, key and signature encoding, paste sanitising | Linux and macOS, `swift test` | nothing |
 | Bridge | Go bridge against a real `sshd`: every auth method, host key callback, jump host, keepalive, forced disconnect | Linux, `go test` with containers | Docker |
 | Integration | `SessionCore` + `TmuxKit` + bridge against containerised `sshd` and tmux: attach, history sync, reattach, lost session, no tmux, old tmux | Linux and macOS | Docker |
 | Terminal | Engine adapter: wrapped-line copy, OSC 52 delegate, bracketed paste, seeded history, against recorded byte streams | macOS, iOS simulator | Xcode |
 | UI | Launch, host editing, connect to a container, type, select, copy, paste; password sheet | iOS simulator, XCUITest | Xcode, Docker on the CI host |
-| Device | Suspend and resume, network switch, Tailscale, AutoFill, Secure Enclave, memory | Physical iPhone and iPad | manual checklist |
+| Sync | `SyncKit` against a fake CloudKit database: upload, fetch, conflict, account change, zone reset | macOS, `swift test` | nothing |
+| Device | Suspend and resume, network switch, Tailscale, AutoFill, Secure Enclave, memory, iCloud sync and resume across two devices | Physical iPhone and iPad | manual checklist |
 
 ### Containerised SSH and tmux servers
 
@@ -1153,6 +1177,17 @@ iPad:
 5. Hardware keyboard: every shortcut in section 8, plus Ctrl, Option and
    Esc behaviour in vim and a shell.
 6. Memory after one hour attached with Tailscale on.
+7. Cross-device resume: with a tmux session open on iPhone, lock it, open
+   the iPad, tap the session under "Continue", and confirm the same session
+   and scrollback appear with no host key or credential prompt other than
+   Face ID. Repeat for a tailnet host and a public host, and with Handoff.
+8. Sync edge cases from spike S4: iCloud Keychain off on one device, signed
+   out of iCloud, edit the same host on both devices while one is offline,
+   delete a host on one device.
+
+Real iCloud sync cannot run in CI: it needs signed-in devices. CI covers the
+merge rules and the `SyncKit` adapter against a fake; the two-device cases
+above are manual.
 
 ### Continuous integration
 
