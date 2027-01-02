@@ -1,0 +1,47 @@
+name: iOS app
+description: >
+  Checks that the committed Xcode project matches project.yml and builds the app for the
+  simulator. Expects the repository checked out, Go set up and the bridge xcframework
+  built. Reads XCODE_VERSION, XCODEGEN_VERSION and XCODEGEN_SHA256 from the environment
+  of the workflow that calls it.
+
+# Shared by two jobs of ci.yml: the iOS app job on GitHub's runners, and the macOS job
+# when it runs on the owner's Mac, where one job does the work of both.
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode
+      shell: bash
+      run: |
+        sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+        xcodebuild -version
+
+    - name: Install XcodeGen
+      shell: bash
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+          "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+        echo "${XCODEGEN_SHA256}  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+        unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+    # `git status`, not `git diff`: regenerating can add files, such as a new shared
+    # scheme, and `git diff` does not see untracked files.
+    - name: Committed project matches project.yml
+      shell: bash
+      run: |
+        scripts/generate-project.sh
+        drift="$(git status --porcelain -- OwnTerm.xcodeproj OwnTermApp/Info.plist)"
+        if [ -n "$drift" ]; then
+          echo "::error::OwnTerm.xcodeproj is out of date. Run scripts/generate-project.sh and commit the result."
+          echo "$drift"
+          git diff -- OwnTerm.xcodeproj OwnTermApp/Info.plist
+          exit 1
+        fi
+
+    # Builds the committed project, as Xcode Cloud does. Unsigned: CI holds no certificates.
+    - name: Build the app for the simulator
+      shell: bash
+      run: |
+        xcodebuild build -project OwnTerm.xcodeproj -scheme OwnTerm \
+          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
