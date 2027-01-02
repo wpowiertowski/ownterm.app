@@ -40,6 +40,56 @@ env:
   XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
 jobs:
+  # Picks the runner for the two Apple jobs, in one place. GitHub's macOS pools, above
+  # all xcode-27, often have no runner free and cancel the job. So when the repository
+  # variable MAC_RUNNER holds a JSON array of labels, for example
+  # ["self-hosted","xcode-27-local"], the repository's own runs go to the owner's Mac
+  # mini: a push, or a pull request from a branch of this repository. Anything else,
+  # a fork's pull request included, takes GitHub's runners.
+  #
+  # This is routing, not the security boundary: a fork's pull request runs the fork's
+  # copy of this file, which could ask for the Mac's labels directly. What keeps a
+  # fork's code off the Mac is the runner itself, which refuses any job that is not the
+  # repository's own, and the repository setting that holds a fork's run for approval.
+  # Never approve a fork's run that changes .github/ or scripts/ without reading it.
+  #
+  # If the Mac is offline its jobs wait in the queue. Delete MAC_RUNNER to send
+  # everything back to GitHub's runners.
+  route:
+    name: Pick the Apple runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Reads only the variable and the event; checks nothing out.
+    permissions: {}
+    outputs:
+      macos: ${{ steps.pick.outputs.macos }}
+      app: ${{ steps.pick.outputs.app }}
+    steps:
+      - id: pick
+        env:
+          MAC_RUNNER: ${{ vars.MAC_RUNNER }}
+          # A list of the events that are trusted: one added later is not until it is
+          # named here.
+          OWN_RUN: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          set -euo pipefail
+          macos='"macos-latest"'
+          # GitHub's regular macOS image does not carry Xcode 27 yet; xcode-27 does.
+          app='"xcode-27"'
+          if [ -n "$MAC_RUNNER" ] && [ "$OWN_RUN" = true ]; then
+            # Exactly one non-empty array of non-blank strings. A blank label matches
+            # no runner, and the jobs would wait until cancelled.
+            if printf '%s' "$MAC_RUNNER" | jq -e -s 'length == 1 and (.[0] | type == "array" and length > 0 and all(type == "string" and test("\\S")))' >/dev/null 2>&1; then
+              macos=$(printf '%s' "$MAC_RUNNER" | jq -c .)
+              app=$macos
+            else
+              echo "::warning::MAC_RUNNER must be one non-empty JSON array of labels; using GitHub's runners"
+            fi
+          fi
+          echo "macOS job runs on: $macos; iOS app job runs on: $app (own run: $OWN_RUN)"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Linux (Go, Swift, test servers)
     runs-on: ubuntu-24.04
@@ -102,7 +152,8 @@ jobs:
 
   macos:
     name: macOS (Swift calls the bridge, iOS xcframework)
-    runs-on: macos-latest
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.macos) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -135,9 +186,10 @@ jobs:
 
   app:
     name: iOS app (project drift, simulator build)
-    # GitHub's regular macOS image does not carry Xcode 27 yet; the xcode-27 image does.
-    # A separate job, so that the macOS job above keeps running if this image is unavailable.
-    runs-on: xcode-27
+    # A separate job: on GitHub's runners it needs the xcode-27 image, and the macOS job
+    # above keeps running when that image has no runner free.
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.app) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

@@ -47,3 +47,8 @@ CI runs the Swift, Go and test-server steps on Linux. On macOS it runs the bridg
 the iOS xcframework build, checks that the committed Xcode project matches `project.yml`,
 and builds the app for the simulator. A pull request that changes only documentation
 (Markdown files, `docs/`, `LICENSE`) starts no CI run, so it shows no checks.
+
+The macOS steps run on GitHub's runners unless the repository variable `MAC_RUNNER` names
+the owner's self-hosted Mac. Then the repository's own runs use that Mac, and a fork's pull
+request still uses GitHub's runners. The comment on the `route` job in
+`.github/workflows/ci.yml` says what protects the Mac and how to switch back.
