@@ -1603,10 +1603,25 @@ Pass: the pasted text equals the source byte for byte apart from trailing
 spaces; wrapped lines have no inserted line breaks; scrolling while dragging
 is smooth.
 
-### S3. AutoFill for a host with no associated domain: not run
+### S3. AutoFill for a host with no associated domain: partly run
 
-Needs a physical device. Nothing about the exact interaction is proven; the
-capability itself is documented (section 4.5).
+Needs a physical device. The capability itself is documented (section 4.5).
+
+First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1)
+and Apple Passwords, as the project owner reported it:
+
+- For user `gh-runner` on host `crane`, a MagicDNS short name, the sheet
+  offered AutoFill, the owner chose the entry, and the field was filled in
+  one step (20 characters at once) with the sheet still present. For this
+  kind of entry the fill works in an app with no associated domain.
+- iOS then offered to save the app for that password. The plan expected no
+  prompt. Not yet known: whether it appears on choosing the entry or after
+  the sheet closes, its wording, and what accepting does. If accepting
+  links the entry to OwnTerm as a whole, every host's sheet would suggest
+  it afterwards, which is wrong for a second host. This is the first thing
+  to check on the next run, and section 4.5 may need guidance for it.
+- Still to run: entries for an IPv4 address and for a public host name, the
+  tap count, step 4 (needs the terminal view of M2) and step 5.
 
 Steps:
 
