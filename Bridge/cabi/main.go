@@ -19,6 +19,9 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -135,6 +138,216 @@ func ownterm_ssh_banner(address *C.ownterm_cstring, viaTailnet, timeoutMillis C.
 		dial = tailnet.Dial
 	}
 	return reply(bridge.ReadSSHBanner(ctx, dial, C.GoString((*C.char)(address))))
+}
+
+// The SSH client: see the header for the contract of the functions below.
+
+// registry gives C a number for each Go object it holds.
+type registry[T any] struct {
+	mu    sync.Mutex
+	last  int64
+	items map[int64]T
+}
+
+func (r *registry[T]) add(item T) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.items == nil {
+		r.items = make(map[int64]T)
+	}
+	r.last++
+	r.items[r.last] = item
+	return r.last
+}
+
+func (r *registry[T]) get(id C.int64_t) (T, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.items[int64(id)]
+	return item, ok
+}
+
+func (r *registry[T]) remove(id C.int64_t) (T, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.items[int64(id)]
+	delete(r.items, int64(id))
+	return item, ok
+}
+
+var (
+	sshConnections registry[*bridge.SSHConn]
+	sshChannels    registry[*bridge.SSHChannel]
+
+	errNoConnection = errors.New("no such SSH connection")
+	errNoChannel    = errors.New("no such SSH channel")
+)
+
+type idReply struct {
+	ID    int64  `json:"id,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// A call's time limit in milliseconds, or fallback if none is given.
+func limit(millis C.int32_t, fallback time.Duration) time.Duration {
+	if millis <= 0 {
+		return fallback
+	}
+	return time.Duration(millis) * time.Millisecond
+}
+
+//export ownterm_ssh_connect
+func ownterm_ssh_connect(request *C.ownterm_cstring) *C.char {
+	var parsed struct {
+		bridge.SSHRequest
+		ViaTailnet bool `json:"viaTailnet"`
+	}
+	if err := json.Unmarshal([]byte(C.GoString((*C.char)(request))), &parsed); err != nil {
+		return reply(idReply{Error: "reading the request: " + err.Error()})
+	}
+	dial := bridge.DirectDial
+	if parsed.ViaTailnet {
+		dial = tailnet.Dial
+	}
+	return reply(idReply{ID: sshConnections.add(bridge.StartSSH(dial, parsed.SSHRequest))})
+}
+
+//export ownterm_ssh_next_event
+func ownterm_ssh_next_event(connection C.int64_t) *C.char {
+	conn, ok := sshConnections.get(connection)
+	if !ok {
+		return reply(bridge.SSHEvent{Type: bridge.SSHEventClosed})
+	}
+	return reply(conn.NextEvent())
+}
+
+//export ownterm_ssh_reply
+func ownterm_ssh_reply(connection C.int64_t, answer *C.ownterm_cstring) *C.char {
+	conn, ok := sshConnections.get(connection)
+	if !ok {
+		return replyError(errNoConnection)
+	}
+	var parsed bridge.SSHReply
+	if err := json.Unmarshal([]byte(C.GoString((*C.char)(answer))), &parsed); err != nil {
+		return replyError(errors.New("reading the reply: " + err.Error()))
+	}
+	return replyError(conn.Reply(parsed))
+}
+
+//export ownterm_ssh_run
+func ownterm_ssh_run(connection C.int64_t, command *C.ownterm_cstring, timeoutMillis, maxBytes C.int32_t) *C.char {
+	conn, ok := sshConnections.get(connection)
+	if !ok {
+		return replyError(errNoConnection)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit(timeoutMillis, controlTimeout))
+	defer cancel()
+	size := int(maxBytes)
+	if size <= 0 {
+		size = 1 << 20
+	}
+	return reply(conn.Run(ctx, C.GoString((*C.char)(command)), size))
+}
+
+//export ownterm_ssh_ping
+func ownterm_ssh_ping(connection C.int64_t, timeoutMillis C.int32_t) *C.char {
+	conn, ok := sshConnections.get(connection)
+	if !ok {
+		return replyError(errNoConnection)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit(timeoutMillis, statusTimeout))
+	defer cancel()
+	return replyError(conn.Ping(ctx))
+}
+
+//export ownterm_ssh_close
+func ownterm_ssh_close(connection C.int64_t) {
+	if conn, ok := sshConnections.remove(connection); ok {
+		conn.Close()
+	}
+}
+
+//export ownterm_ssh_channel_open
+func ownterm_ssh_channel_open(connection C.int64_t, request *C.ownterm_cstring) *C.char {
+	conn, ok := sshConnections.get(connection)
+	if !ok {
+		return reply(idReply{Error: errNoConnection.Error()})
+	}
+	var parsed bridge.SSHChannelRequest
+	if err := json.Unmarshal([]byte(C.GoString((*C.char)(request))), &parsed); err != nil {
+		return reply(idReply{Error: "reading the request: " + err.Error()})
+	}
+	channel, err := conn.Open(parsed)
+	if err != nil {
+		return reply(idReply{Error: err.Error()})
+	}
+	return reply(idReply{ID: sshChannels.add(channel)})
+}
+
+//export ownterm_ssh_channel_read
+func ownterm_ssh_channel_read(channel C.int64_t, stream C.int32_t, buffer unsafe.Pointer, capacity C.int32_t) C.int32_t {
+	ch, ok := sshChannels.get(channel)
+	if !ok || buffer == nil || capacity <= 0 {
+		return -1
+	}
+	// Reads straight into the caller's memory: output is not copied on this side.
+	n, err := ch.Read(int(stream), unsafe.Slice((*byte)(buffer), int(capacity)))
+	switch {
+	case n > 0:
+		return C.int32_t(n)
+	case err == nil || errors.Is(err, io.EOF):
+		return 0
+	default:
+		return -1
+	}
+}
+
+//export ownterm_ssh_channel_write
+func ownterm_ssh_channel_write(channel C.int64_t, bytes unsafe.Pointer, count C.int32_t) *C.char {
+	ch, ok := sshChannels.get(channel)
+	if !ok {
+		return replyError(errNoChannel)
+	}
+	if bytes == nil || count <= 0 {
+		return replyError(nil)
+	}
+	return replyError(ch.Write(C.GoBytes(bytes, C.int(count))))
+}
+
+//export ownterm_ssh_channel_close_input
+func ownterm_ssh_channel_close_input(channel C.int64_t) *C.char {
+	ch, ok := sshChannels.get(channel)
+	if !ok {
+		return replyError(errNoChannel)
+	}
+	return replyError(ch.CloseInput())
+}
+
+//export ownterm_ssh_channel_resize
+func ownterm_ssh_channel_resize(channel C.int64_t, columns, rows C.int32_t) *C.char {
+	ch, ok := sshChannels.get(channel)
+	if !ok {
+		return replyError(errNoChannel)
+	}
+	return replyError(ch.Resize(int(columns), int(rows)))
+}
+
+//export ownterm_ssh_channel_wait
+func ownterm_ssh_channel_wait(channel C.int64_t, timeoutMillis C.int32_t) *C.char {
+	ch, ok := sshChannels.get(channel)
+	if !ok {
+		return reply(bridge.SSHChannelStatus{Error: errNoChannel.Error()})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit(timeoutMillis, statusTimeout))
+	defer cancel()
+	return reply(ch.Wait(ctx))
+}
+
+//export ownterm_ssh_channel_close
+func ownterm_ssh_channel_close(channel C.int64_t) {
+	if ch, ok := sshChannels.remove(channel); ok {
+		ch.Close()
+	}
 }
 
 func main() {}
