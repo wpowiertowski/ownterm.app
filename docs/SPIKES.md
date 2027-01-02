@@ -9,7 +9,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 
 | Spike | Screen | Status |
 |---|---|---|
-| S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. The 1-hour suspend is still to run. |
+| S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with no new sign-in, but two recoveries ran at once and one restarted the node, so the run has to be repeated with build 0.1.0 (3). |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill for a MagicDNS short name works. iOS offered to save the app for the password, which needs a closer look. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
@@ -38,6 +38,8 @@ switched off, so that a successful dial proves the embedded node did the work.
    5 minutes and 1 hour. Repeat after changing between Wi-Fi and cellular while away.
    The app tells the node which network interface is current, dials, and restarts the
    node only if that dial fails. Each return writes one log line starting with `RESULT`.
+   A line with `abandoned` means iOS made the app active for a moment and suspended it
+   again: that recovery was dropped, and it is not a result.
    Lines starting with `network` and `node told of` show what the system reported and
    what the node made of it.
 6. **Memory and size.** Note App memory on the screen when idle and after a dial. The
@@ -52,7 +54,8 @@ Limits of this version:
 - Node state is in files under the app's Application Support directory, excluded from
   backups. The Keychain store of section 4.6 is not built yet.
 - Nothing authenticates. The dial stops after the server's banner.
-- The recovery procedure has never run on a device. That is the point of the spike.
+- The recovery procedure has run on a device for short suspends and for a change from
+  Wi-Fi to cellular. The 1-hour case is still open: see the appendix.
 - The Node section shows a warning, "getting OS base config is not supported". It is
   expected: the node cannot read the system's DNS settings on iOS.
 
