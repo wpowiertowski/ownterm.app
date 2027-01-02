@@ -36,6 +36,8 @@ if let bridgeLibraryDirectory {
     ]
 }
 
+let swiftTerm = Target.Dependency.product(name: "SwiftTerm", package: "SwiftTerm")
+
 var targets: [Target] = [
     // Foundation only. Imports nothing from this package.
     .target(name: "Core"),
@@ -48,19 +50,25 @@ var targets: [Target] = [
     // Apple frameworks (Security, CryptoKit, CloudKit, UIKit).
     .target(name: "CredentialKit", dependencies: ["Core"]),
     .target(name: "SyncKit", dependencies: ["Core", "Storage"]),
-    .target(name: "TerminalUI", dependencies: ["Core"]),
+    // SwiftTerm's view is used on iOS only; elsewhere this target compiles to nothing.
+    .target(name: "TerminalUI", dependencies: ["Core", .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.iOS]))]),
 
     // C header of the Go bridge. The implementation is linked from the Go archive.
     .target(name: "COwnTermBridge", linkerSettings: bridgeLinkerSettings),
     .target(name: "BridgeKit", dependencies: ["Core", "COwnTermBridge"]),
 
+    // For tests: SwiftTerm's engine without a view, fed with a backend's events.
+    .target(name: "TestSupport", dependencies: ["Core", swiftTerm], path: "Tests/TestSupport"),
+
     .testTarget(name: "CoreTests", dependencies: ["Core"]),
-    .testTarget(name: "TmuxKitTests", dependencies: ["TmuxKit"]),
+    .testTarget(name: "TmuxKitTests", dependencies: ["TmuxKit", "TestSupport"]),
+    .testTarget(name: "SessionCoreTests", dependencies: ["SessionCore", "TmuxKit", "TestSupport"]),
 ]
 
 if bridgeLibraryDirectory != nil {
-    // TmuxKit is here for the tests that run tmux's control mode over a real SSH channel.
-    targets.append(.testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit", "TmuxKit"]))
+    // TmuxKit and SessionCore are here for the tests that run tmux's control mode over a
+    // real SSH channel.
+    targets.append(.testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit", "TmuxKit", "SessionCore", "TestSupport"]))
 }
 
 let package = Package(
@@ -78,6 +86,11 @@ let package = Package(
         .library(name: "SyncKit", targets: ["SyncKit"]),
         .library(name: "TerminalUI", targets: ["TerminalUI"]),
         .library(name: "BridgeKit", targets: ["BridgeKit"]),
+    ],
+    dependencies: [
+        // The terminal engine and its UIKit view (docs/ARCHITECTURE.md, section 4.1).
+        // One exact version: upgrades are deliberate.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.8"),
     ],
     targets: targets
 )

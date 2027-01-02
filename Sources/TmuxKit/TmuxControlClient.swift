@@ -41,7 +41,30 @@ public enum TmuxError: Error, Equatable, Sendable {
 /// (`pause-after`) then pauses the pane instead of this client's memory filling up.
 public actor TmuxControlClient {
     public typealias Handler = @Sendable (ControlModeEvent) async -> Void
-    private typealias Waiter = CheckedContinuation<Result<CommandReply, TmuxError>, Never>
+    /// Takes the replies to one line of commands: see `send(_:parts:answer:)`.
+    public typealias Answer = @Sendable ([Result<CommandReply, TmuxError>]) async -> Void
+    private typealias Continuation = CheckedContinuation<Result<CommandReply, TmuxError>, Never>
+
+    /// Who gets the next reply.
+    private enum Waiter {
+        /// A caller of `command`.
+        case caller(Continuation)
+        /// One part of a line sent with `send`: the replies so far, how many parts the
+        /// line has, and where they go.
+        case part(Collected, of: Int, Answer)
+    }
+
+    /// The replies to one line, gathered as they arrive.
+    private final class Collected {
+        var replies: [Result<CommandReply, TmuxError>] = []
+    }
+
+    /// What the reader does with an event after the client has seen it.
+    private enum Delivery {
+        case nothing
+        case handler
+        case answer(Answer, [Result<CommandReply, TmuxError>])
+    }
 
     private let channel: any SSHChannel
     private let outbox: AsyncStream<Data>.Continuation
@@ -56,7 +79,7 @@ public actor TmuxControlClient {
     private let answerTimeout: Duration
     /// The reply to the command that started the client.
     private var launch: Result<CommandReply, TmuxError>?
-    private var launchWaiters: [Waiter] = []
+    private var launchWaiters: [Continuation] = []
     private var exitReason: String??
     private var end: TmuxEnd?
     private var endWaiters: [CheckedContinuation<TmuxEnd, Never>] = []
@@ -95,7 +118,11 @@ public actor TmuxControlClient {
                 while let piece = try await pieces.next() {
                     await self.reading(true)
                     for event in try parser.consume(piece) {
-                        if await self.take(event) { await handler(event) }
+                        switch await self.take(event) {
+                        case .nothing: break
+                        case .handler: await handler(event)
+                        case .answer(let answer, let replies): await answer(replies)
+                        }
                     }
                     await self.reading(false)
                 }
@@ -148,8 +175,8 @@ public actor TmuxControlClient {
         }
         try await attached()
         if let end { throw .ended(end) }
-        let result = await withCheckedContinuation { (waiter: Waiter) in
-            waiting.append(waiter)
+        let result = await withCheckedContinuation { (waiter: Continuation) in
+            waiting.append(.caller(waiter))
             waitingSince.append(ContinuousClock.now)
             outbox.yield(Data((line + "\n").utf8))
         }
@@ -157,6 +184,40 @@ public actor TmuxControlClient {
         case .success(let reply): return reply
         case .failure(let error): throw error
         }
+    }
+
+    /// Sends one line of `parts` commands separated by ` ; ` and gives their replies to
+    /// `answer` in the reader's order: after the handler has seen every event that tmux
+    /// sent before the replies, and before it sees any that tmux sent after them. That
+    /// is what a snapshot of a pane needs, to know which output it already holds.
+    ///
+    /// tmux runs the commands of one line with nothing in between, and drops the rest of
+    /// the line after a command that fails. So `answer` gets one reply for each part, or
+    /// fewer with a failure last. If the client ends first it gets what had arrived and
+    /// `.ended` last.
+    ///
+    /// `answer` runs on the reader, like the handler: it must not wait for a reply.
+    public func send(_ line: String, parts: Int = 1, answer: @escaping Answer) async {
+        guard parts > 0, !line.utf8.contains(where: { $0 == 0x0A || $0 == 0x0D }) else {
+            await answer([.failure(.invalidCommand)])
+            return
+        }
+        do {
+            try await attached()
+        } catch {
+            await answer([.failure(error)])
+            return
+        }
+        if let end {
+            await answer([.failure(.ended(end))])
+            return
+        }
+        let collected = Collected()
+        for _ in 0..<parts {
+            waiting.append(.part(collected, of: parts, answer))
+            waitingSince.append(ContinuousClock.now)
+        }
+        outbox.yield(Data((line + "\n").utf8))
     }
 
     /// Returns when the client has ended, and how.
@@ -172,29 +233,42 @@ public actor TmuxControlClient {
         finish(.closed)
     }
 
-    /// Takes an event from the reader. Returns whether the handler should see it.
-    private func take(_ event: ControlModeEvent) -> Bool {
+    /// Takes an event from the reader and says what the reader does with it next.
+    private func take(_ event: ControlModeEvent) -> Delivery {
         switch event {
         case .reply(let reply):
             let result: Result<CommandReply, TmuxError> = reply.isError
                 ? .failure(.rejected(reply.text.joined(separator: "\n")))
                 : .success(reply)
             if reply.fromClient {
-                if !waiting.isEmpty {
-                    waitingSince.removeFirst()
-                    waiting.removeFirst().resume(returning: result)
+                guard !waiting.isEmpty else { return .nothing }
+                waitingSince.removeFirst()
+                switch waiting.removeFirst() {
+                case .caller(let continuation):
+                    continuation.resume(returning: result)
+                case .part(let collected, let parts, let answer):
+                    collected.replies.append(result)
+                    if reply.isError {
+                        // tmux has dropped the rest of the line: nothing answers them.
+                        while case .part(let next, _, _)? = waiting.first, next === collected {
+                            waiting.removeFirst()
+                            waitingSince.removeFirst()
+                        }
+                        return .answer(answer, collected.replies)
+                    }
+                    if collected.replies.count == parts { return .answer(answer, collected.replies) }
                 }
             } else if launch == nil {
                 launch = result
                 for waiter in launchWaiters { waiter.resume(returning: result) }
                 launchWaiters = []
             }
-            return false
+            return .nothing
         case .exit(let reason):
             exitReason = .some(reason)
-            return true
+            return .handler
         default:
-            return true
+            return .handler
         }
     }
 
@@ -204,12 +278,32 @@ public actor TmuxControlClient {
         let end: TmuxEnd = if let exitReason { .exited(reason: exitReason) } else { cause ?? .closed }
         self.end = end
         outbox.finish()
-        for waiter in launchWaiters + waiting { waiter.resume(returning: .failure(.ended(end))) }
+        for waiter in launchWaiters { waiter.resume(returning: .failure(.ended(end))) }
+        var unanswered: [(Collected, Answer)] = []
+        for waiter in waiting {
+            switch waiter {
+            case .caller(let continuation):
+                continuation.resume(returning: .failure(.ended(end)))
+            case .part(let collected, _, let answer):
+                if !unanswered.contains(where: { $0.0 === collected }) { unanswered.append((collected, answer)) }
+            }
+        }
         launchWaiters = []
         waiting = []
         waitingSince = []
-        for waiter in endWaiters { waiter.resume(returning: end) }
+        // The reader has stopped, so these cannot overtake anything. Who waits for the
+        // end hears of it after the lines have their answers.
+        let answers = unanswered.map { ($0.1, $0.0.replies + [.failure(.ended(end))]) }
+        let waiters = endWaiters
         endWaiters = []
+        if answers.isEmpty {
+            for waiter in waiters { waiter.resume(returning: end) }
+        } else {
+            Task {
+                for (answer, replies) in answers { await answer(replies) }
+                for waiter in waiters { waiter.resume(returning: end) }
+            }
+        }
         Task { [channel] in await channel.close() }
     }
 }

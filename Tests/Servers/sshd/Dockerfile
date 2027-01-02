@@ -3,13 +3,14 @@
 ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
 
-# Set to 0 for the server that must have no tmux.
+# Set to 0 for the server that must have no tmux. With tmux come the full-screen programs
+# that the reattach tests run in it.
 ARG INSTALL_TMUX=1
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server \
  && if [ "$INSTALL_TMUX" = "1" ]; then \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux; \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux vim-tiny htop; \
     fi \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*_key* \
  && mkdir -p /run/sshd
