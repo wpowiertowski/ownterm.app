@@ -31,6 +31,12 @@ struct SSHSpikeView: View {
                 await model.connect(host: host, user: user, viaTailnet: viaTailnet, offerKey: offerKey)
                 await model.measureThroughput()
                 await model.testControlMode()
+                if Scripted.installKey {
+                    if model.key == nil { model.generateKey() }
+                    await model.installKey()
+                    await model.disconnect()
+                    await model.connect(host: host, user: user, viaTailnet: viaTailnet, offerKey: true)
+                }
                 model.printTranscript()
             }
             #endif
@@ -77,6 +83,10 @@ struct SSHSpikeView: View {
                     .textSelection(.enabled)
                 Button("Copy public key") { UIPasteboard.general.string = key.authorizedKey }
                 ShareLink("Share public key", item: key.authorizedKey)
+                Button(model.installingKey ? "Adding…" : "Add the key to the connected server") {
+                    Task { await model.installKey() }
+                }
+                .disabled(!model.canInstallKey)
                 Button("Delete key", role: .destructive) { model.deleteKey() }
                     .disabled(model.state != .idle)
             } else {
@@ -85,7 +95,7 @@ struct SSHSpikeView: View {
         } header: {
             Text("Key")
         } footer: {
-            Text("An Ed25519 key for this test screen. The private key stays in this device's Keychain. Add the public key as a line to ~/.ssh/authorized_keys on the server.")
+            Text("An Ed25519 key for this test screen. The private key stays in this device's Keychain. To use it, connect with a password and tap Add the key to the connected server: it adds the public key as a line to ~/.ssh/authorized_keys of the account you are logged in to, unless the key is already there, and changes no other line.")
         }
     }
 
@@ -138,22 +148,24 @@ struct SSHSpikeView: View {
             .defaultScrollAnchor(.bottom)
             .accessibilityIdentifier("shell-output")
 
-            TextField("Command", text: $command)
-                .font(.body.monospaced())
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.send)
-                .onSubmit {
-                    let line = command
-                    command = ""
-                    Task { await model.send(line + "\n") }
-                }
+            CommandField(text: $command) {
+                let line = command
+                command = ""
+                Task { await model.send(line + "\n") }
+            }
             HStack {
+                Button("Esc") { Task { await model.send("\u{1B}") } }
+                Spacer()
                 Button("Ctrl-C") { Task { await model.send("\u{03}") } }
                 Spacer()
                 Button("Ctrl-D") { Task { await model.send("\u{04}") } }
                 Spacer()
-                Button("Tab") { Task { await model.send(command + "\t") } }
+                Button("Tab") {
+                    // What is typed goes to the shell with the tab, so it leaves the field.
+                    let line = command
+                    command = ""
+                    Task { await model.send(line + "\t") }
+                }
             }
             .buttonStyle(.borderless)
             Button(model.measuring ? "Measuring…" : "Measure throughput (50 MB)") {
@@ -194,6 +206,61 @@ struct SSHSpikeView: View {
             }
         } footer: {
             Text("Newest first. Lines starting with RESULT are measurements. No password, key or shell output is logged.")
+        }
+    }
+}
+
+/// The command line of the shell section. A UIKit field, because the keyboard's smart
+/// punctuation has to be off: it turns the straight quotes of a command into typographic
+/// ones, which a shell takes as ordinary characters, and two hyphens into a dash. SwiftUI's
+/// `TextField` has no switch for it. Return sends the line and keeps the keyboard up.
+private struct CommandField: UIViewRepresentable {
+    @Binding var text: String
+    let send: () -> Void
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "Command"
+        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular))
+        field.adjustsFontForContentSizeCategory = true
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.spellCheckingType = .no
+        field.returnKeyType = .send
+        field.accessibilityIdentifier = "shell-command"
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        // The row gives the width, whatever the length of the text.
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if field.text != text { field.text = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: CommandField
+
+        init(_ parent: CommandField) {
+            self.parent = parent
+        }
+
+        @objc func changed(_ field: UITextField) {
+            parent.text = field.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            parent.send()
+            return false
         }
     }
 }

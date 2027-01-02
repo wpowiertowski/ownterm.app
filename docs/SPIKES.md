@@ -69,25 +69,31 @@ measures how fast a command's output reaches Swift. It covers milestone M1's cri
 "connects over the tailnet by MagicDNS name and over direct TCP, authenticates with a key
 and with a password, and streams a PTY", and its throughput criterion.
 
-1. **Key.** Tap Generate a key, then Copy public key or Share public key, and add that
-   line to `~/.ssh/authorized_keys` on a server in your tailnet.
-2. **Through the tailnet, with the key.** Start the node on the S1 screen and come back.
+1. **Key.** Tap Generate a key.
+2. **Through the tailnet, with a password.** Start the node on the S1 screen and come back.
    Enter the host's MagicDNS name and your user, leave both switches on, and tap Connect.
+   The server does not know the key yet, so the password sheet appears; fill it from
+   Passwords as in S3. This is S3's flow with a real login.
 3. **Host key.** The screen asks whether to trust the server's key and shows its
    fingerprint. Compare it with the server's: `ssh-keygen -lf
    /etc/ssh/ssh_host_ed25519_key.pub`. Trust it. Nothing is remembered: it asks each time.
-4. **Shell.** Type `uname -a` and send it. Try Ctrl-C on `sleep 100`. The log line after
+4. **Add the key.** In the Key section, tap Add the key to the connected server. It does
+   what `ssh-copy-id` does: it adds the public key as a line to `~/.ssh/authorized_keys`
+   of the account you are logged in to, makes the file if it is missing, and writes
+   nothing if the key is already there. Note the `RESULT key install` line. Then
+   disconnect and connect again: this time no password sheet appears.
+5. **Shell.** Type `uname -a` and send it. Try Ctrl-C on `sleep 100`. The log line after
    connecting says which tmux the server has, where it is, and which sessions exist.
-   On a Mac with tmux from Homebrew it should say `/opt/homebrew/bin/tmux`.
-5. **tmux control mode.** Tap Test tmux control mode. It makes a session named
+   On a Mac with tmux from Homebrew it should say `/opt/homebrew/bin/tmux`. The command
+   field sends quotes and hyphens as typed, and Esc is there to leave a program such as
+   `vi` that was started by mistake (Esc, then `:q!`).
+6. **tmux control mode.** Tap Test tmux control mode. It makes a session named
    `ownterm-test-…`, types one command into it, reads the output, captures the screen and
    removes the session. Note the `RESULT control mode` line. Run it on each kind of
    server you use (Linux, macOS): this is milestone M2's protocol on your tmux versions.
-6. **Throughput.** Tap Measure throughput. Note the `RESULT` line. Milestone M1 asks for
+7. **Throughput.** Tap Measure throughput. Note the `RESULT` line. Milestone M1 asks for
    10 MB/s or more; through the tailnet the network may be the limit, so repeat it over a
    direct connection on the same Wi-Fi if the server allows one.
-7. **Password.** Disconnect, switch Offer the key off, and connect again. The password
-   sheet appears; fill it from Passwords as in S3. This is S3's flow with a real login.
 8. **Directly.** Switch Through the tailnet off and connect to a host by its address on
    your network. On the first connection iOS asks for local network access.
 
