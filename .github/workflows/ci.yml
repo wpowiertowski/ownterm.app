@@ -53,8 +53,16 @@ jobs:
   # repository's own, and the repository setting that holds a fork's run for approval.
   # Never approve a fork's run that changes .github/ or scripts/ without reading it.
   #
+  # The Mac runs one job at a time, shared with other repositories, and each job costs a
+  # new virtual machine. So there the macOS job also does the iOS app job's work, and
+  # the iOS app job is skipped (`on_mac`).
+  #
   # If the Mac is offline its jobs wait in the queue. Delete MAC_RUNNER to send
   # everything back to GitHub's runners.
+  #
+  # Keep every job that can ask for the Mac's labels behind this route. The Mac treats a
+  # job on any other event (a schedule, a release, workflow_run) as untrusted and holds
+  # all of this repository's jobs until that one is cancelled.
   route:
     name: Pick the Apple runner
     runs-on: ubuntu-24.04
@@ -64,6 +72,7 @@ jobs:
     outputs:
       macos: ${{ steps.pick.outputs.macos }}
       app: ${{ steps.pick.outputs.app }}
+      on_mac: ${{ steps.pick.outputs.on_mac }}
     steps:
       - id: pick
         env:
@@ -76,19 +85,26 @@ jobs:
           macos='"macos-latest"'
           # GitHub's regular macOS image does not carry Xcode 27 yet; xcode-27 does.
           app='"xcode-27"'
+          on_mac=false
           if [ -n "$MAC_RUNNER" ] && [ "$OWN_RUN" = true ]; then
             # Exactly one non-empty array of non-blank strings. A blank label matches
             # no runner, and the jobs would wait until cancelled.
             if printf '%s' "$MAC_RUNNER" | jq -e -s 'length == 1 and (.[0] | type == "array" and length > 0 and all(type == "string" and test("\\S")))' >/dev/null 2>&1; then
               macos=$(printf '%s' "$MAC_RUNNER" | jq -c .)
               app=$macos
+              on_mac=true
             else
               echo "::warning::MAC_RUNNER must be one non-empty JSON array of labels; using GitHub's runners"
             fi
           fi
-          echo "macOS job runs on: $macos; iOS app job runs on: $app (own run: $OWN_RUN)"
+          if [ "$on_mac" = true ]; then
+            echo "Both Apple jobs run as one on: $macos (own run: $OWN_RUN)"
+          else
+            echo "macOS job runs on: $macos; iOS app job runs on: $app (own run: $OWN_RUN)"
+          fi
           echo "macos=$macos" >> "$GITHUB_OUTPUT"
           echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "on_mac=$on_mac" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux (Go, Swift, test servers)
@@ -184,11 +200,17 @@ jobs:
           test -f Bridge/build/OwnTermBridge.xcframework/Info.plist
           find Bridge/build/OwnTermBridge.xcframework -name '*.a' -exec lipo -info {} \;
 
+      # On the owner's Mac this job is the only Apple job: see the route job.
+      - name: iOS app (project drift, simulator build)
+        if: needs.route.outputs.on_mac == 'true'
+        uses: ./.github/actions/ios-app
+
   app:
     name: iOS app (project drift, simulator build)
-    # A separate job: on GitHub's runners it needs the xcode-27 image, and the macOS job
-    # above keeps running when that image has no runner free.
+    # A separate job on GitHub's runners only: there it needs the xcode-27 image, and the
+    # macOS job above keeps running when that image has no runner free.
     needs: route
+    if: needs.route.outputs.on_mac != 'true'
     runs-on: ${{ fromJSON(needs.route.outputs.app) }}
     timeout-minutes: 30
     steps:
@@ -201,37 +223,7 @@ jobs:
           go-version-file: Bridge/go.mod
           cache: false
 
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
-        run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-          xcodebuild -version
-
-      - name: Install XcodeGen ${{ env.XCODEGEN_VERSION }}
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
-            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
-          echo "${XCODEGEN_SHA256}  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
-          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-
-      # `git status`, not `git diff`: regenerating can add files, such as a new shared
-      # scheme, and `git diff` does not see untracked files.
-      - name: Committed project matches project.yml
-        run: |
-          scripts/generate-project.sh
-          drift="$(git status --porcelain -- OwnTerm.xcodeproj OwnTermApp/Info.plist)"
-          if [ -n "$drift" ]; then
-            echo "::error::OwnTerm.xcodeproj is out of date. Run scripts/generate-project.sh and commit the result."
-            echo "$drift"
-            git diff -- OwnTerm.xcodeproj OwnTermApp/Info.plist
-            exit 1
-          fi
-
       - name: Build the bridge xcframework
         run: scripts/build-bridge.sh ios
 
-      # Builds the committed project, as Xcode Cloud does. Unsigned: CI holds no certificates.
-      - name: Build the app for the simulator
-        run: |
-          xcodebuild build -project OwnTerm.xcodeproj -scheme OwnTerm \
-            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+      - uses: ./.github/actions/ios-app
