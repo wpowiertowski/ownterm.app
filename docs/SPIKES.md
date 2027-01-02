@@ -10,7 +10,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 | Spike | Screen | Status |
 |---|---|---|
 | S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with no new sign-in, but two recoveries ran at once and one restarted the node, so the run has to be repeated with build 0.1.0 (3). |
-| S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill for a MagicDNS short name works. iOS offered to save the app for the password, which needs a closer look. |
+| S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill works for an entry found by searching. On choosing the entry iOS asks whether to use the password once or to add the app to it. What adding does is still to test. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
 ## S1. Tailscale node
@@ -71,10 +71,12 @@ paste) or by typing. The password is never shown, logged or stored.
 3. Tap the key above the keyboard, or Passwords. Authenticate, search for the entry and
    select it. Count the taps from the sheet appearing to the field being filled.
 4. Tap Connect. The outcome line says whether the text was filled or typed.
-5. Note any prompt from iOS about saving: when it appears (on choosing the entry, or after
-   the sheet closes), its wording, and its choices. The first run saw an offer to save the
-   app for the chosen password. Accept it once, then open the sheet for a different host
-   and note whether the first host's password is now suggested there.
+5. On choosing an entry, iOS asks whether to use the password with the app "OwnTerm":
+   Use Password Once, Use & Add App, or Cancel. Tap Use Password Once for the cases above.
+   Then, for one entry only, tap Use & Add App, open the sheet for a different user and
+   host, and note what iOS now suggests there: above the keyboard and at the top of the
+   password list. Note also whether the Passwords app shows OwnTerm on that entry and lets
+   you remove it again.
 6. Repeat once with a third-party password manager enabled as an AutoFill provider.
 
 Step 4 of the appendix, the same sheet over a terminal view that holds the keyboard
