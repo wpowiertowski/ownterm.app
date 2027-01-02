@@ -1,9 +1,23 @@
 name: CI
 
+# Changes that touch only documentation start no run: nothing here builds or tests it.
+# A pull request is judged by its own diff, so a documentation-only pull request on top
+# of a code change is skipped too, and a push to main by everything in that push.
+# Keep the two lists the same. If main ever requires these checks to pass, a skipped run
+# would leave a documentation-only pull request waiting for ever: switch to a job that
+# reports success without building instead.
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
 
 permissions:
   contents: read
