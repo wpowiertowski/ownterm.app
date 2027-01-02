@@ -10,7 +10,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 | Spike | Screen | Status |
 |---|---|---|
 | S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. The 1-hour suspend is still to run. |
-| S3. AutoFill without an associated domain | S3: Password AutoFill | Built. Not yet run on a device. |
+| S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill for a MagicDNS short name works. iOS offered to save the app for the password, which needs a closer look. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
 ## S1. Tailscale node
@@ -68,7 +68,10 @@ paste) or by typing. The password is never shown, logged or stored.
 3. Tap the key above the keyboard, or Passwords. Authenticate, search for the entry and
    select it. Count the taps from the sheet appearing to the field being filled.
 4. Tap Connect. The outcome line says whether the text was filled or typed.
-5. Note whether iOS offers to save the password after the sheet closes. It should not.
+5. Note any prompt from iOS about saving: when it appears (on choosing the entry, or after
+   the sheet closes), its wording, and its choices. The first run saw an offer to save the
+   app for the chosen password. Accept it once, then open the sheet for a different host
+   and note whether the first host's password is now suggested there.
 6. Repeat once with a third-party password manager enabled as an AutoFill provider.
 
 Step 4 of the appendix, the same sheet over a terminal view that holds the keyboard
