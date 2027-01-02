@@ -1487,6 +1487,8 @@ State on 2 January 2027:
   password login and the shell work, the test screen added its key to the
   server as `ssh-copy-id` does, and the next login used the key with no
   password. The probe finds tmux 3.8a from Homebrew and lists its sessions.
+  On build 7 the shell shows a command once, quotes and hyphens arrive as
+  typed (`echo "a b" -- 'c'` prints `a b -- c`), and Esc leaves `vi`.
   Not yet run there: a direct connection and the control-mode test.
 - Throughput from a container's `sshd` to Swift: about 600 MB/s on a Mac
   and 133 MB/s in the iOS simulator (debug build). On the iPhone, through
