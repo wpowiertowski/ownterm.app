@@ -9,7 +9,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 
 | Spike | Screen | Status |
 |---|---|---|
-| S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with no new sign-in, but two recoveries ran at once and one restarted the node, so the run has to be repeated with build 0.1.0 (3). |
+| S1. Embedded Tailscale node | S1: Tailscale node | Run on an iPhone and closed: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with a node restart and no new sign-in. A later long suspend ended with the app's process gone, which the plan now handles as a return path of its own. Still to record: the `RESULT cold start` line of step 6. |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill works for an entry found by searching. On choosing the entry iOS asks whether to use the password once or to add the app to it. An added entry is then offered on every host's sheet, which the plan now uses as the list of server passwords. How two entries with the same user name are listed is still to test. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 | M1. SSH session (a milestone test, not a spike) | M1: SSH session | Built. Run in the simulator against a test server; not yet on a device. |
@@ -43,7 +43,13 @@ switched off, so that a successful dial proves the embedded node did the work.
    again: that recovery was dropped, and it is not a result.
    Lines starting with `network` and `node told of` show what the system reported and
    what the node made of it.
-6. **Memory and size.** Note App memory on the screen when idle and after a dial. The
+6. **Cold start.** iOS may end the app while it is away; an update does too. The screen
+   then opens in its initial state. From build 0.1.0 (7), opening it in a new process
+   says how the last one ended and, if the node was running and Dial again when the app
+   returns is on, starts the node and dials. The line starts with `RESULT cold start`.
+   To make it happen: with the node running, go to the Home Screen, close the app in the
+   app switcher, open it and open this screen.
+7. **Memory and size.** Note App memory on the screen when idle and after a dial. The
    added download size is measured from the TestFlight build, not on the device.
 
 Bring back: the log (Share, in the Log section), the device model and iOS version (the
@@ -55,8 +61,9 @@ Limits of this version:
 - Node state is in files under the app's Application Support directory, excluded from
   backups. The Keychain store of section 4.6 is not built yet.
 - Nothing authenticates. The dial stops after the server's banner.
-- The recovery procedure has run on a device for short suspends and for a change from
-  Wi-Fi to cellular. The 1-hour case is still open: see the appendix.
+- The recovery procedure has run on a device for short suspends, for a change from Wi-Fi
+  to cellular, and after 1 hour with a node restart. The cold start has been rehearsed in
+  the simulator only.
 - The Node section shows a warning, "getting OS base config is not supported". It is
   expected: the node cannot read the system's DNS settings on iOS.
 

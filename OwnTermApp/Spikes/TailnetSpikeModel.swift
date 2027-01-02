@@ -34,6 +34,18 @@ final class TailnetSpikeModel {
 
     /// The system's view of the network. tsnet does not watch it on iOS; the app passes
     /// each change on (docs/ARCHITECTURE.md, section 4.3).
+    /// What outlives the process, for `opened`: whether the node was running, when the
+    /// screen last went to the background, and which build that was.
+    private enum Stored {
+        static let nodeWanted = "spike.s1.nodeWanted"
+        static let backgroundedAt = "spike.s1.backgroundedAt"
+        static let build = "spike.s1.build"
+    }
+
+    /// True once this screen has opened in this process: only the first opening can
+    /// follow a process that was ended.
+    private static var openedInThisProcess = false
+
     private let pathMonitor = NWPathMonitor()
     private var watchingNetwork = false
     private var reportedNetwork: NetworkPath?
@@ -68,10 +80,90 @@ final class TailnetSpikeModel {
 
     // MARK: - Status
 
+    /// Called when the screen opens. In a new process it says how the last one ended and,
+    /// if the node was running then, does what the app has to do after a cold start:
+    /// start the node from its stored state and dial.
+    ///
+    /// iOS ends the process of a suspended app when it wants the memory, and an update
+    /// ends it too. Nothing of the node is left then, so this is the return path that
+    /// `becameActive` cannot cover. The log line starting with RESULT cold start is the
+    /// measurement.
+    func opened(host: String, viaTailnet: Bool, redial: Bool) async {
+        let defaults = UserDefaults.standard
+        let build = Self.build
+        append("device \(Device.model), iOS \(UIDevice.current.systemVersion), build \(build), bridge \(Bridge.version)")
+        watchNetwork()
+        let previousBuild = defaults.string(forKey: Stored.build)
+        defaults.set(build, forKey: Stored.build)
+        guard !Self.openedInThisProcess else { return }
+        Self.openedInThisProcess = true
+
+        // The time is there only if the screen went to the background and never came back.
+        let stamp = defaults.double(forKey: Stored.backgroundedAt)
+        defaults.removeObject(forKey: Stored.backgroundedAt)
+        var away: String?
+        if stamp > 0 {
+            let time = Self.format(Date.now.timeIntervalSince1970 - stamp)
+            away = time
+            if let previousBuild, previousBuild != build {
+                append("the previous process ended in the background, where it went \(time) ago: it was build \(previousBuild), and an update ends the process")
+            } else {
+                append("the previous process ended in the background, where it went \(time) ago, on this build: iOS ended it, or it was closed in the app switcher")
+            }
+        }
+        await refresh()
+        guard defaults.bool(forKey: Stored.nodeWanted), redial, !status.started else { return }
+
+        let label = "RESULT cold start" + (away.map { " after \($0) away" } ?? "")
+        let run = lifecycle
+        let clock = ContinuousClock()
+        let began = clock.now
+        func elapsed() -> String { "\((clock.now - began).formatted(.units(allowed: [.milliseconds], width: .narrow))) after the screen opened" }
+        busy = true
+        defer { busy = false }
+        append("the node was running before: starting it")
+        do {
+            try await TailnetSpike.start(stateDirectory: try Self.stateDirectory(), hostname: Self.hostname)
+        } catch {
+            append("\(label): node start failed: \(error)")
+            return
+        }
+        await refresh()
+        await reportNetwork(NetworkPath(pathMonitor.currentPath), because: "node started")
+        let deadline = clock.now + Self.restartDeadline
+        while !status.isRunning, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            await refresh()
+        }
+        guard run == lifecycle else {
+            append("cold start abandoned, \(elapsed()): the app left the foreground meanwhile")
+            return
+        }
+        guard status.isRunning else {
+            append("\(label): node is \(status.state), \(elapsed()); a new sign-in may be needed")
+            return
+        }
+        let running = elapsed()
+        let address = host.trimmingCharacters(in: .whitespaces)
+        guard !address.isEmpty else {
+            append("\(label): node Running with no new sign-in, \(running); no host to dial")
+            return
+        }
+        let result = await TailnetSpike.sshBanner(address: address, viaTailnet: viaTailnet, timeout: Self.foregroundDialTimeout)
+        guard run == lifecycle else {
+            append("cold start abandoned, \(elapsed()): the app left the foreground meanwhile")
+            return
+        }
+        lastBanner = result
+        if result.succeeded {
+            append("\(label): node Running with no new sign-in, \(running); dial \(route(viaTailnet)) succeeded, \(elapsed())")
+        } else {
+            append("\(label): node Running with no new sign-in, \(running); dial \(route(viaTailnet)) failed, \(elapsed()): \(result.error ?? "unknown error")")
+        }
+    }
+
     /// Polls the node while the screen is visible. Cancel the task to stop.
     func poll() async {
-        append("device \(Device.model), iOS \(UIDevice.current.systemVersion), bridge \(Bridge.version)")
-        watchNetwork()
         while !Task.isCancelled {
             await refresh()
             try? await Task.sleep(for: .seconds(1))
@@ -142,11 +234,13 @@ final class TailnetSpikeModel {
         }
         // A node that starts after the first network path was seen has not heard of it.
         await refresh()
+        if status.started { UserDefaults.standard.set(true, forKey: Stored.nodeWanted) }
         await reportNetwork(NetworkPath(pathMonitor.currentPath), because: "node started")
     }
 
     func stop() async {
         await perform("stop node") { try await TailnetSpike.stop() }
+        UserDefaults.standard.set(false, forKey: Stored.nodeWanted)
     }
 
     func signOut() async {
@@ -194,6 +288,8 @@ final class TailnetSpikeModel {
         // Whatever recovery is under way belongs to the foreground period that just ended.
         lifecycle += 1
         backgroundedAt = .now
+        // Kept outside the process too: if the process is ended, the next one reads it.
+        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: Stored.backgroundedAt)
         append("app entered the background; node \(status.state)")
     }
 
@@ -208,6 +304,7 @@ final class TailnetSpikeModel {
     func becameActive(host: String, viaTailnet: Bool, redial: Bool) async {
         guard let backgroundedAt else { return }
         self.backgroundedAt = nil
+        UserDefaults.standard.removeObject(forKey: Stored.backgroundedAt)
         lifecycle += 1
         let run = lifecycle
         let away = Self.format(Date.now.timeIntervalSince(backgroundedAt))
@@ -301,6 +398,10 @@ final class TailnetSpikeModel {
     private func append(_ text: String) {
         let memory = MemoryFootprint.current().map { " [\(MemoryFootprint.format($0))]" } ?? ""
         log.append(LogEntry(time: .now, text: text + memory))
+        #if DEBUG
+        // `-spikePrintLog YES` prints the log, for a run started from a script.
+        if UserDefaults.standard.bool(forKey: "spikePrintLog") { print("LOG \(text)\(memory)") }
+        #endif
     }
 
     private func perform(_ name: String, _ action: () async throws -> Void) async {
@@ -331,6 +432,14 @@ final class TailnetSpikeModel {
     }
 
     // MARK: - Node identity and storage
+
+    /// The app's version and build, such as `0.1.0 (7)`.
+    private static var build: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let number = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(number))"
+    }
 
     /// Name the node takes in the tailnet.
     private static var hostname: String {
