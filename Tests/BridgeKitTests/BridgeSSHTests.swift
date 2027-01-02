@@ -276,3 +276,11 @@ struct BridgeSSHTests {
     #expect(Duration.microseconds(2500).milliseconds == 2)
     #expect(Duration.seconds(Int64.max).milliseconds == Int.max)
 }
+
+@Test func generatesAKeyPair() throws {
+    let key = try BridgeSSHConnector.generateKey(comment: "ownterm-test")
+    #expect(key.pem.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----"))
+    #expect(key.authorizedKey.hasPrefix("ssh-ed25519 ") && key.authorizedKey.hasSuffix(" ownterm-test"))
+    #expect(key.fingerprint.hasPrefix("SHA256:"))
+    #expect(try BridgeSSHConnector.generateKey(comment: "").pem != key.pem)
+}

@@ -1415,6 +1415,22 @@ Accepted when:
   take about a day each, so they are done here to remove the unknowns
   early. If S4 fails, section 4.6 is revised before M4 starts.
 
+State on 1 January 2027:
+
+- S1: every case has passed except the 1-hour suspend, which is to be
+  repeated (Appendix A).
+- The SSH client is built: the bridge connects, asks the app about the host
+  key and the credentials, and runs shells and commands; `BridgeKit`
+  implements the protocols of section 6 on it. Tested against `sshd` in
+  containers, with a key and a password, and in the iOS simulator through
+  the app's "M1: SSH session" screen. Not yet run on a device or over the
+  tailnet.
+- Throughput from a container's `sshd` to Swift: about 600 MB/s on a Mac
+  and 133 MB/s in the iOS simulator (debug build). The device figure is
+  open.
+- Still open: node state in the Keychain, the traffic check that log upload
+  is off, the rest of S3, and S4.
+
 If it fails: fall back to libtailscale with libssh2 (sections 4.2 and 4.3),
 or, if tsnet itself cannot recover from suspend, restart the node on every
 foreground and measure the delay.

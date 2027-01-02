@@ -399,3 +399,32 @@ extension Duration {
         return Int(clamping: product + attoseconds / 1_000_000_000_000_000)
     }
 }
+
+/// A new key pair, as the bridge made it.
+public struct GeneratedSSHKey: Sendable, Codable, Equatable {
+    /// The private key in OpenSSH format, with no passphrase.
+    public let pem: String
+    /// The line to add to a server's `authorized_keys`.
+    public let authorizedKey: String
+    public let fingerprint: String
+
+    public var file: PrivateKeyFile { PrivateKeyFile(pem: pem) }
+}
+
+extension BridgeSSHConnector {
+    /// Makes an Ed25519 key pair. For the M1 test screen: from milestone M4 the app makes
+    /// and holds its keys in `CredentialKit`.
+    public static func generateKey(comment: String) throws(BridgeError) -> GeneratedSSHKey {
+        struct Reply: Decodable {
+            let pem: String?
+            let authorizedKey: String?
+            let fingerprint: String?
+            let error: String?
+        }
+        let reply = try BridgeCall.parse(Reply.self, ownterm_ssh_generate_key(comment)).get()
+        guard let pem = reply.pem, let line = reply.authorizedKey, let fingerprint = reply.fingerprint else {
+            throw BridgeError(message: reply.error ?? "the bridge returned no key")
+        }
+        return GeneratedSSHKey(pem: pem, authorizedKey: line, fingerprint: fingerprint)
+    }
+}

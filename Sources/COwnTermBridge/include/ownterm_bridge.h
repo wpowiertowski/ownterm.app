@@ -140,6 +140,11 @@ char *ownterm_ssh_channel_wait(int64_t channel, int32_t timeout_ms);
 /// Closes the channel and releases it.
 void ownterm_ssh_channel_close(int64_t channel);
 
+/// Makes an Ed25519 key pair: pem (the private key in OpenSSH format, no passphrase),
+/// authorizedKey (the line for a server's authorized_keys, ending in comment) and
+/// fingerprint. For the M1 test screen; the app makes its own keys from milestone M4.
+char *ownterm_ssh_generate_key(const char *comment);
+
 #ifdef __cplusplus
 }
 #endif

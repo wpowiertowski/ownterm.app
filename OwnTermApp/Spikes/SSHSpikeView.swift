@@ -1,0 +1,285 @@
+import BridgeKit
+import Core
+import SwiftUI
+import UIKit
+
+/// The M1 test screen: an SSH connection with a key or a password, a shell in a terminal
+/// shown as plain text, and the throughput measurement. See docs/SPIKES.md for the steps.
+struct SSHSpikeView: View {
+    @State private var model = SSHSpikeModel()
+    @State private var command = ""
+    @State private var nodeState = ""
+    @AppStorage("spike.m1.host") private var host = ""
+    @AppStorage("spike.m1.user") private var user = ""
+    @AppStorage("spike.m1.viaTailnet") private var viaTailnet = true
+    @AppStorage("spike.m1.offerKey") private var offerKey = true
+
+    var body: some View {
+        List {
+            keySection
+            connectionSection
+            if case .connected = model.state {
+                shellSection
+            }
+            logSection
+        }
+        .navigationTitle("M1: SSH session")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            #if DEBUG
+            if Scripted.password != nil {
+                await model.connect(host: host, user: user, viaTailnet: viaTailnet, offerKey: offerKey)
+                await model.measureThroughput()
+                model.printTranscript()
+            }
+            #endif
+            while !Task.isCancelled {
+                nodeState = await TailnetSpike.status().state
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .alert("Trust this host?", isPresented: hostKeyPresented, presenting: model.hostKeyQuestion) { _ in
+            Button("Trust for this connection") { model.answerHostKey(true) }
+            Button("Cancel", role: .cancel) { model.answerHostKey(false) }
+        } message: { question in
+            Text("\(question.endpoint.description) presents the key\n\(question.key.type)\n\(question.key.fingerprint)\n\nCompare it with the server's own: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+        }
+        .sheet(item: passwordPresented) { question in
+            SSHPasswordSheet(question: question) { model.answerPassword($0) }
+        }
+        .sheet(item: challengePresented) { question in
+            SSHChallengeSheet(question: question) { model.answerChallenge($0) }
+        }
+    }
+
+    // A dialog that goes away without a choice is a refusal.
+    private var hostKeyPresented: Binding<Bool> {
+        Binding(get: { model.hostKeyQuestion != nil }, set: { if !$0 { model.answerHostKey(false) } })
+    }
+
+    private var passwordPresented: Binding<SSHSpikeModel.PasswordQuestion?> {
+        Binding(get: { model.passwordQuestion }, set: { if $0 == nil { model.answerPassword(nil) } })
+    }
+
+    private var challengePresented: Binding<SSHSpikeModel.ChallengeQuestion?> {
+        Binding(get: { model.challengeQuestion }, set: { if $0 == nil { model.answerChallenge(nil) } })
+    }
+
+    private var keySection: some View {
+        Section {
+            if let key = model.key {
+                LabeledContent("Fingerprint") {
+                    Text(key.fingerprint).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                Text(key.authorizedKey)
+                    .font(.caption2.monospaced())
+                    .textSelection(.enabled)
+                Button("Copy public key") { UIPasteboard.general.string = key.authorizedKey }
+                ShareLink("Share public key", item: key.authorizedKey)
+                Button("Delete key", role: .destructive) { model.deleteKey() }
+                    .disabled(model.state != .idle)
+            } else {
+                Button("Generate a key") { model.generateKey() }
+            }
+        } header: {
+            Text("Key")
+        } footer: {
+            Text("An Ed25519 key for this test screen. The private key stays in this device's Keychain. Add the public key as a line to ~/.ssh/authorized_keys on the server.")
+        }
+    }
+
+    private var connectionSection: some View {
+        Section {
+            TextField("Host or host:port", text: $host)
+                .keyboardType(.URL)
+            TextField("User", text: $user)
+            Toggle("Through the tailnet", isOn: $viaTailnet)
+            if viaTailnet {
+                LabeledContent("Tailscale node", value: nodeState.isEmpty ? "…" : nodeState)
+            }
+            Toggle("Offer the key", isOn: $offerKey)
+                .disabled(model.key == nil)
+            switch model.state {
+            case .idle:
+                Button("Connect") {
+                    Task { await model.connect(host: host, user: user, viaTailnet: viaTailnet, offerKey: offerKey) }
+                }
+                .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || user.isEmpty)
+            case .connecting:
+                HStack {
+                    ProgressView()
+                    Text("Connecting…").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel") { Task { await model.disconnect() } }
+                }
+            case .connected(let serverVersion):
+                LabeledContent("Server", value: serverVersion)
+                Button("Disconnect", role: .destructive) { Task { await model.disconnect() } }
+            }
+        } header: {
+            Text("Connection")
+        } footer: {
+            Text("Through the tailnet needs the node running: start it on the S1 screen. With no key offered, or if the server refuses it, the server asks for a password.")
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+    }
+
+    private var shellSection: some View {
+        Section {
+            ScrollView {
+                Text(model.transcript.isEmpty ? " " : model.transcript)
+                    .font(.caption2.monospaced())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(height: 240)
+            .defaultScrollAnchor(.bottom)
+            .accessibilityIdentifier("shell-output")
+
+            TextField("Command", text: $command)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.send)
+                .onSubmit {
+                    let line = command
+                    command = ""
+                    Task { await model.send(line + "\n") }
+                }
+            HStack {
+                Button("Ctrl-C") { Task { await model.send("\u{03}") } }
+                Spacer()
+                Button("Ctrl-D") { Task { await model.send("\u{04}") } }
+                Spacer()
+                Button("Tab") { Task { await model.send(command + "\t") } }
+            }
+            .buttonStyle(.borderless)
+            Button(model.measuring ? "Measuring…" : "Measure throughput (50 MB)") {
+                Task { await model.measureThroughput() }
+            }
+            .disabled(model.measuring)
+        } header: {
+            Text("Shell")
+        } footer: {
+            Text("A login shell in an 80 by 24 terminal, shown as plain text: full-screen programs will not draw. The terminal view comes with milestone M2.")
+        }
+    }
+
+    private var logSection: some View {
+        Section {
+            ForEach(model.log.reversed()) { entry in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.time.formatted(date: .omitted, time: .standard))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(entry.text)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+            }
+        } header: {
+            HStack {
+                Text("Log")
+                Spacer()
+                ShareLink(item: model.logText) { Text("Share") }
+                    .disabled(model.log.isEmpty)
+                Button("Clear") { model.clearLog() }
+                    .disabled(model.log.isEmpty)
+            }
+        } footer: {
+            Text("Newest first. Lines starting with RESULT are measurements. No password, key or shell output is logged.")
+        }
+    }
+}
+
+/// The password sheet of section 4.5, for a real login.
+private struct SSHPasswordSheet: View {
+    let question: SSHSpikeModel.PasswordQuestion
+    let answer: (String?) -> Void
+
+    @State private var password = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Server", value: "\(question.user)@\(question.endpoint.description)")
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                        .focused($focused)
+                        .onSubmit(connect)
+                } footer: {
+                    Text(question.attempt > 1
+                         ? "The server did not accept the password. Attempt \(question.attempt) of 3."
+                         : "Tap the key above the keyboard, or Passwords, to fill a saved password.")
+                }
+            }
+            .navigationTitle("Password")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { answer(nil) }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Connect", action: connect).disabled(password.isEmpty)
+                }
+            }
+            .onAppear { focused = true }
+        }
+    }
+
+    private func connect() {
+        guard !password.isEmpty else { return }
+        answer(password)
+    }
+}
+
+/// A keyboard-interactive challenge: one field for each of the server's questions.
+private struct SSHChallengeSheet: View {
+    let question: SSHSpikeModel.ChallengeQuestion
+    let answer: ([String]?) -> Void
+
+    @State private var answers: [String]
+
+    init(question: SSHSpikeModel.ChallengeQuestion, answer: @escaping ([String]?) -> Void) {
+        self.question = question
+        self.answer = answer
+        _answers = State(initialValue: Array(repeating: "", count: question.challenge.prompts.count))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Server", value: "\(question.user)@\(question.endpoint.description)")
+                    ForEach(question.challenge.prompts.indices, id: \.self) { index in
+                        let prompt = question.challenge.prompts[index]
+                        if prompt.echo {
+                            TextField(prompt.text, text: $answers[index])
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            SecureField(prompt.text, text: $answers[index])
+                        }
+                    }
+                } header: {
+                    Text(question.challenge.name)
+                } footer: {
+                    Text(question.challenge.instruction)
+                }
+            }
+            .navigationTitle("Sign in")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { answer(nil) }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Continue") { answer(answers) }
+                }
+            }
+        }
+    }
+}
