@@ -115,6 +115,38 @@ struct BridgeSSHTests {
         await #expect(throws: SSHError.self) { _ = try await session.run("echo late") }
     }
 
+    /// What the test screen's "Add the key to the connected server" does: a key the
+    /// server does not know is added over a password login, and then logs in by itself.
+    @Test func addsAKeyThatThenLogsIn() async throws {
+        let server = try TestServer()
+        let generated = try BridgeSSHConnector.generateKey(comment: "ownterm-install-test")
+        let key = try #require(AuthorizedKey(line: generated.authorizedKey))
+        await #expect(throws: SSHError.self) {
+            _ = try await server.connect(ScriptedAuth(keys: [generated.file]))
+        }
+
+        let session = try await server.connect(ScriptedAuth(passwords: [server.password]))
+        let before = try await session.run("cat ~/.ssh/authorized_keys").text
+        let command = AuthorizedKeyInstall.command(for: key)
+        #expect(AuthorizedKeyInstall.outcome(of: try await session.run(command)) == .added)
+        #expect(AuthorizedKeyInstall.outcome(of: try await session.run(command)) == .alreadyPresent)
+        #expect(try await session.run("cat ~/.ssh/authorized_keys").text == before + "\n" + key.line)
+
+        let auth = ScriptedAuth(keys: [generated.file])
+        let withKey = try await server.connect(auth)
+        #expect(auth.passwordAttempts.isEmpty)
+        #expect(try await withKey.run("echo in").text == "in")
+        await withKey.close()
+
+        // Leave the account as it was for the other tests. The key is base64, so it needs
+        // no more quoting than this.
+        let restore = "grep -v -F '\(key.blob)' ~/.ssh/authorized_keys > ~/.ssh/restore; "
+            + "cat ~/.ssh/restore > ~/.ssh/authorized_keys; rm ~/.ssh/restore"
+        _ = try await session.run(restore)
+        #expect(try await session.run("cat ~/.ssh/authorized_keys").text == before)
+        await session.close()
+    }
+
     @Test func asksForTheStoredKeysType() async throws {
         let server = try TestServer()
         for type in ["ecdsa-sha2-nistp256", "ssh-rsa"] {

@@ -1395,7 +1395,7 @@ run.
 | Keyboard | Accessory bar (Esc, Ctrl, Tab, arrows, paste), hardware keyboard with the shortcuts in section 8 |
 | Tailscale | Sign in and out, status, key expiry warning, dial by MagicDNS name, one tailnet at a time |
 | Passwords | Password sheet with AutoFill, optional save to the app's Keychain |
-| Keys | Generate (synced Ed25519 or device-only Secure Enclave), import from pasteboard or Files, show and copy public key, delete |
+| Keys | Generate (synced Ed25519 or device-only Secure Enclave), import from pasteboard or Files, show and copy public key, add the public key to a connected host's `authorized_keys`, delete |
 | iCloud sync | Hosts, settings, session records, software keys, saved passwords and known host keys sync between the user's devices. One switch; per-key "this device only" choice; status and account state shown in Settings |
 | Resume on another device | "Continue" list of tmux sessions last active on other devices; Handoff from a foreground session |
 | Devices | iPhone and iPad, all orientations, iPad multitasking sizes, one session window per scene |
@@ -1470,7 +1470,7 @@ Accepted when:
   take about a day each, so they are done here to remove the unknowns
   early. If S4 fails, section 4.6 is revised before M4 starts.
 
-State on 1 January 2027:
+State on 2 January 2027:
 
 - S1: every case has passed except the 1-hour suspend, which is to be
   repeated (Appendix A).
@@ -1478,11 +1478,17 @@ State on 1 January 2027:
   key and the credentials, and runs shells and commands; `BridgeKit`
   implements the protocols of section 6 on it. Tested against `sshd` in
   containers, with a key and a password, and in the iOS simulator through
-  the app's "M1: SSH session" screen. Not yet run on a device or over the
-  tailnet.
+  the app's "M1: SSH session" screen.
+- On an iPhone (build 5), through the tailnet to a Mac: the
+  password login and the shell work, and the probe finds tmux 3.8a from
+  Homebrew. Not yet run there: a login with a key, a direct connection, and
+  the control-mode test. The test screen can now add its key to the server
+  it is logged in to, as `ssh-copy-id` does, since a phone has no other
+  practical way to edit `authorized_keys`.
 - Throughput from a container's `sshd` to Swift: about 600 MB/s on a Mac
-  and 133 MB/s in the iOS simulator (debug build). The device figure is
-  open.
+  and 133 MB/s in the iOS simulator (debug build). On the iPhone, through
+  the tailnet: 10.8 MB/s (50 MB in 4.62 s), just above the criterion. The
+  figure over a direct connection, which leaves the tailnet out, is open.
 - Still open: node state in the Keychain, the traffic check that log upload
   is off, the rest of S3, and S4.
 
@@ -1550,6 +1556,9 @@ Accepted when:
 - Known-hosts behaviour matches section 7, including the changed-key block.
 - The password sheet works with AutoFill as recorded in S3, and the optional
   Keychain save works with Face ID.
+- A key can be added to a host the app is logged in to, as `ssh-copy-id`
+  does, and then authenticates. The command is `Core.AuthorizedKeyInstall`,
+  built and tested in M1 for the test screen.
 - One jump host works with separate host key checks.
 
 ### M5. iCloud sync and resume on another device

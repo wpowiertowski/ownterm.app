@@ -53,6 +53,7 @@ final class SSHSpikeModel {
     /// What the probe found on the connected server.
     private(set) var tmux = TmuxProbe.missing
     private(set) var testingControlMode = false
+    private(set) var installingKey = false
 
     // The questions the connection is waiting on. The view presents them.
     private(set) var hostKeyQuestion: HostKeyQuestion?
@@ -97,6 +98,38 @@ final class SSHSpikeModel {
         SpikeKeychain.delete(account: Self.keyAccount)
         key = nil
         append("deleted the key")
+    }
+
+    /// Whether the key can be added to the connected account's `authorized_keys`.
+    var canInstallKey: Bool { session != nil && key != nil && !installingKey }
+
+    /// Adds the public key to `~/.ssh/authorized_keys` of the account that is logged in,
+    /// as `ssh-copy-id` does, so that the next connection can use the key. It runs as a
+    /// command of its own, beside the shell.
+    func installKey() async {
+        guard let session, let key, !installingKey else { return }
+        guard let publicKey = AuthorizedKey(line: key.authorizedKey) else {
+            append("RESULT key install: FAILED, the public key line cannot be read")
+            return
+        }
+        installingKey = true
+        defer { installingKey = false }
+        do {
+            let result = try await session.run(AuthorizedKeyInstall.command(for: publicKey))
+            switch AuthorizedKeyInstall.outcome(of: result) {
+            case .added:
+                append("RESULT key install: added to ~/.ssh/authorized_keys. Disconnect, then connect with Offer the key on")
+            case .alreadyPresent:
+                append("RESULT key install: ~/.ssh/authorized_keys already has this key, nothing written")
+            case nil:
+                let status = result.status.code.map(String.init) ?? "none"
+                let message = String(decoding: result.errorOutput.prefix(300), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                append("RESULT key install: FAILED, status \(status)\(message.isEmpty ? "" : ": \(message)")")
+            }
+        } catch {
+            append("RESULT key install: FAILED: \(error)")
+        }
     }
 
     // MARK: - Connection
@@ -151,6 +184,7 @@ final class SSHSpikeModel {
         self.shell = nil
         state = .idle
         measuring = false
+        installingKey = false
         tmux = .missing
         await shell?.close()
         await session?.close()
@@ -422,8 +456,11 @@ final class SSHSpikeModel {
 /// started from a script against a test server: `-spikePassword <password>` trusts the
 /// host key and answers the password question, and `-spikeCommand <line>` is sent to the
 /// shell once it is open. The view connects on its own when `-spikePassword` is given.
+/// With `-spikeInstallKey YES` it then adds the key to the server, making one if there is
+/// none, and connects again with it.
 enum Scripted {
     static var password: String? { UserDefaults.standard.string(forKey: "spikePassword") }
+    static var installKey: Bool { UserDefaults.standard.bool(forKey: "spikeInstallKey") }
     static var command: String? { UserDefaults.standard.string(forKey: "spikeCommand") }
 }
 
