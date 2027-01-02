@@ -21,8 +21,9 @@ struct TailnetSpikeView: View {
         .navigationTitle("S1: Tailscale node")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            await model.opened(host: host, viaTailnet: viaTailnet, redial: redialOnForeground)
             // `-spikeStartNode YES` starts the node without a tap, for scripted runs.
-            if UserDefaults.standard.bool(forKey: "spikeStartNode") { await model.start() }
+            if UserDefaults.standard.bool(forKey: "spikeStartNode"), !model.status.started { await model.start() }
             await model.poll()
         }
         .onChange(of: scenePhase) { _, phase in
@@ -102,7 +103,7 @@ struct TailnetSpikeView: View {
         } header: {
             Text("Dial")
         } footer: {
-            Text("Connects to port 22 and reads the server's first line. Nothing is sent and no login is attempted.")
+            Text("Connects to port 22 and reads the server's first line. Nothing is sent and no login is attempted. With Dial again when the app returns on, a return from the background dials, and so does opening this screen after iOS ended the app while the node was running: the node is started again first.")
         }
     }
 
@@ -150,7 +151,7 @@ struct TailnetSpikeView: View {
                     .disabled(model.log.isEmpty)
             }
         } footer: {
-            Text("Newest first. Lines starting with RESULT answer the suspend question of spike S1. Each line ends with the app's memory use.")
+            Text("Newest first. Lines starting with RESULT answer the suspend question of spike S1; RESULT cold start is the return after the app's process was ended. Each line ends with the app's memory use.")
         }
     }
 }

@@ -1074,6 +1074,7 @@ How each required situation is handled:
 |---|---|
 | Background | After a grace period of about 3 seconds in the background, the app takes a background task assertion, detaches the tmux client cleanly, closes the SSH connection, and ends the assertion. A clean detach avoids leaving a stale client on the server. A quick app switch inside the grace period changes nothing. The terminal view keeps its contents for display. |
 | Foreground | From `Suspended`: reconnect immediately, with no prompt. The last screen stays visible and dimmed until the pane is synchronised. From `Attached` (the grace period did not elapse, or the detach did not finish): the transport is refreshed and the session is pinged with a 2 second timeout. |
+| Process ended in the background | iOS ends the process of a suspended app when it wants the memory, and an app update ends it too; spike S1 met this after about 30 minutes away. The app then starts as a new process with no state machine, no tailnet node and no terminal contents. This is treated as a normal return, not as an error. The app keeps on disk, on this device only, which sessions were open when it went to the background: the host and, with tmux, the session name. (The session record of section 4.6 holds the same pair for the other devices; this list is local and also covers hosts without tmux.) On launch it starts the tailnet node from its stored state, opens each of those sessions and runs the machine from `Idle` with the session's name, with no chooser and no prompt, as "Continue" does. The terminal is filled from tmux by the attach sequence of section 4.4, so no screen contents need to be saved. A host without tmux gets a new shell, as on any reconnect. A session the user closed is removed from the list and is not reopened. |
 | Overlapping events | iOS can make the app active for a moment while the device is being locked and suspend it again before a reconnect finishes; the unfinished work then continues when the app next runs, possibly an hour later. Spike S1 met this: a stale recovery restarted the node under a newer one. So every background and foreground event gets a new sequence number, each step of a transition checks after every wait that its number is still the current one, and a step that finds it is not stops without touching the transport. |
 | Network change | `NWPathMonitor` reports the change. The transport is refreshed (the tailnet node rebinds). The session is pinged. If the ping fails the machine reconnects. With no path at all it waits in `WaitingForNetwork` without consuming retries. |
 | Dead socket | A read or write error, or a failed ping, moves to `PreparingTransport`. Retries use backoff: immediately, 1 s, 2 s, 5 s, then every 10 s while the session is on screen. |
@@ -1472,19 +1473,20 @@ Accepted when:
 
 State on 2 January 2027:
 
-- S1: every case has passed except the 1-hour suspend, which is to be
-  repeated (Appendix A).
+- S1 is closed: its fail case occurred in no run. The last long suspend
+  ended with the app's process gone, which section 7 now handles as a
+  return path of its own. The time a cold start takes on a device is still
+  to record (Appendix A).
 - The SSH client is built: the bridge connects, asks the app about the host
   key and the credentials, and runs shells and commands; `BridgeKit`
   implements the protocols of section 6 on it. Tested against `sshd` in
   containers, with a key and a password, and in the iOS simulator through
   the app's "M1: SSH session" screen.
-- On an iPhone (build 5), through the tailnet to a Mac: the
-  password login and the shell work, and the probe finds tmux 3.8a from
-  Homebrew. Not yet run there: a login with a key, a direct connection, and
-  the control-mode test. The test screen can now add its key to the server
-  it is logged in to, as `ssh-copy-id` does, since a phone has no other
-  practical way to edit `authorized_keys`.
+- On an iPhone (builds 5 and 6), through the tailnet to a Mac: the
+  password login and the shell work, the test screen added its key to the
+  server as `ssh-copy-id` does, and the next login used the key with no
+  password. The probe finds tmux 3.8a from Homebrew and lists its sessions.
+  Not yet run there: a direct connection and the control-mode test.
 - Throughput from a container's `sshd` to Swift: about 600 MB/s on a Mac
   and 133 MB/s in the iOS simulator (debug build). On the iPhone, through
   the tailnet: 10.8 MB/s (50 MB in 4.62 s), just above the criterion. The
@@ -1542,6 +1544,11 @@ Accepted when:
 - On a device: after 1 hour suspended and a Wi-Fi to cellular switch, the
   same tmux session is shown within 5 seconds of foregrounding with no user
   input, for a tailnet host and a public host, 10 times out of 10.
+- On a device: after the app's process was ended in the background (closed
+  in the app switcher, and once by iOS itself), opening the app shows the
+  same tmux session with no user input. The time is recorded; the target
+  is 5 seconds for a public host and is set for a tailnet host once S1's
+  cold-start time is known, since the node has to start first.
 - With the Tailscale key expired (forced in the admin console), the app
   shows the sign-in sheet and then continues to the host.
 
@@ -1667,7 +1674,7 @@ apply if milestones M1, M2 or M5 disprove a choice.
 
 ## Appendix A: Spikes
 
-### S1. Embedded Tailscale node on a physical device: partly run
+### S1. Embedded Tailscale node on a physical device: run, cold-start time open
 
 The spike is built: the bridge holds a `tsnet` node and a banner reader, and
 the app has a screen that drives them and logs what the steps below ask for.
@@ -1719,7 +1726,31 @@ First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1):
 - Fixed in build 0.1.0 (3): a move to the background, or a newer return to
   the foreground, makes a recovery that is under way stop at its next step,
   before it can restart the node. The same rule is now in section 6.
-- Still to run: the 1-hour suspend again, with build 0.1.0 (3).
+- The long suspend again, 2 January 2027, with build 0.1.0 (5): after about
+  30 minutes away the screen opened in its initial state, on cellular, with
+  the node `Stopped`, an empty log and 26 MB of app memory. The app's
+  process had been ended while it was suspended. There was no node left to
+  recover, so the run has no `RESULT` line.
+- What ended the process is not known. iOS ends suspended apps when it
+  wants their memory. Build 0.1.0 (6) also became available on TestFlight
+  about three minutes before the return, and an update ends the process
+  too. The screen of that build did not record which build had been running.
+- What the run shows either way: after a long time away the app may return
+  as a new process, and then nothing of the node or the session is left in
+  memory. The recovery of section 4.3 does not cover this. The return path
+  is now a row of section 7 and a criterion of M3.
+- Whether a rebind alone is enough after an hour, in a process that
+  survives, was not answered by any run. It is no longer needed: when the
+  dial after a rebind fails the recovery restarts the node, which took
+  4.9 seconds in the run above.
+- The spike's fail case, a node that cannot recover or that needs a new
+  sign-in, did not occur in any run. S1 is closed on that basis.
+- Still to record: how long a cold start takes on a device. From build
+  0.1.0 (7) the screen measures it: when it opens in a new process and the
+  node was running before, it says how the last process ended (and whether
+  the build changed), starts the node from its stored state and dials. The
+  line starts with `RESULT cold start`. Rehearsed in the simulator only,
+  where the node cannot sign in.
 
 What has been checked without a device, with tsnet 1.106.8:
 
