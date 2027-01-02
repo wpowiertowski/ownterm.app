@@ -252,7 +252,7 @@ struct PaneBackendOverSSHTests {
         await rig.remove()
     }
 
-    @Test func catchesUpAfterTmuxPausedThePane() async throws {
+    @Test(.timeLimit(.minutes(3))) func catchesUpAfterTmuxPausedThePane() async throws {
         // tmux pauses a pane whose reader is more than a second behind, and sends none
         // of what the pane writes meanwhile.
         let rig = try await PaneRig.create(pauseAfter: 1)
@@ -260,12 +260,22 @@ struct PaneBackendOverSSHTests {
         let before = rig.screen.resets
         rig.hold.isOn = true
         await rig.type("yes 0123456789012345678901234567890123456789\r")
-        try await Task.sleep(for: .seconds(4))
-        rig.hold.isOn = false
-        let deadline = ContinuousClock.now + .seconds(20)
-        while rig.screen.resets == before, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
-        // The terminal was started over from a snapshot, not fed four seconds of output.
-        #expect(rig.screen.resets > before)
+        // tmux falls behind once everything between it and the terminal is full, a few
+        // megabytes, and how long that takes depends on the machine: four seconds were
+        // not enough on a CI runner busy with the other tests. Nothing tmux reports
+        // shows that it has fallen behind, so the terminal is held again, for longer,
+        // if the time before did not do it.
+        var startedOver = false
+        for seconds in [4, 12, 30] where !startedOver {
+            rig.hold.isOn = true
+            try await Task.sleep(for: .seconds(seconds))
+            rig.hold.isOn = false
+            let deadline = ContinuousClock.now + .seconds(15)
+            while rig.screen.resets == before, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            startedOver = rig.screen.resets > before
+        }
+        // The terminal was started over from a snapshot, not fed all that output.
+        #expect(startedOver)
 
         await rig.type("\u{3}")
         let shown = try await rig.expectShown("the shell after the flood", timeout: .seconds(20)) { $0.rows.contains { $0.hasSuffix("$") } }
