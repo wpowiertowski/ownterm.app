@@ -467,20 +467,43 @@ Exact user steps, first connection with a password stored in Apple Passwords:
    password sheet appears with the keyboard up.
 3. The user taps the key icon above the keyboard, or "Passwords".
 4. Face ID or Touch ID.
-5. The system's password list appears with no suggestion for this host. The
-   user types part of the host name in its search field and taps the entry.
-6. The field is filled. The user taps Connect.
-7. After a successful login, OwnTerm asks once: "Save this password in
+5. The system's password list appears, headed "Choose a password to use for
+   "OwnTerm"". iOS is not told the host, so it cannot suggest this host's
+   entry. The user types part of the entry's name in the search field and
+   taps the entry.
+6. iOS asks: "Use the password for "(entry)" with the app "OwnTerm"?" with
+   the choices Use Password Once, Use & Add App, and Cancel. The user taps
+   Use & Add App, which adds OwnTerm to the entry.
+7. The field is filled. The user taps Connect.
+8. After a successful login, OwnTerm asks once: "Save this password in
    OwnTerm?" If yes, it is stored in the Keychain and synced through iCloud
    Keychain (section 4.6). Later connections, on any of the user's devices,
    need only Face ID.
 
-Steps 3 to 6 on the current iOS are **assumptions** until spike S3 is run on
-a device; the documentation confirms the capability, not the exact taps.
+A user who declines the OwnTerm save still has a short path next time. Once
+an entry has OwnTerm added, the sheet offers "Choose a saved password to
+use": each such entry, shown by its user name and marked "password for this
+app", then any other password manager, then Passwords for the full list.
+The search of step 5 is needed only for an entry not yet added.
 
-Risks: step 5 costs a search each time unless the user accepts the OwnTerm
-save; users may expect OwnTerm to write to Apple Passwords, which it cannot.
-The host editor states this plainly.
+Steps 2 to 7 and that list were seen on an iPhone in spike S3:
+**verified**. Step 6 was not in the plan before that run.
+
+**Decision** (project owner, 1 January 2027): the app advises Use & Add
+App. The entries added to OwnTerm then form the user's list of server
+passwords, which is more useful than a search each time.
+
+Risks:
+
+- The list belongs to OwnTerm as a whole, not to one host: it is the same
+  on every host's sheet, and the user picks the entry. A wrong pick sends
+  one server's password to another server. The sheet names the user and
+  host above the field so that the pick can be checked against them.
+- The list showed an entry by its user name only, not by its title. Two
+  servers with the same user name may be hard to tell apart there. Not
+  tested yet (spike S3).
+- Users may expect OwnTerm to write to Apple Passwords, which it cannot.
+  The host editor states this plainly.
 
 Fallback: if S3 shows AutoFill is unreliable for such a field, the sheet
 still works with paste and with the app's own Keychain.
@@ -1668,13 +1691,47 @@ and Apple Passwords, as the project owner reported it:
   one step (20 characters at once) with the sheet still present. For this
   kind of entry the fill works in an app with no associated domain.
 - iOS then offered to save the app for that password. The plan expected no
-  prompt. Not yet known: whether it appears on choosing the entry or after
-  the sheet closes, its wording, and what accepting does. If accepting
-  links the entry to OwnTerm as a whole, every host's sheet would suggest
-  it afterwards, which is wrong for a second host. This is the first thing
-  to check on the next run, and section 4.5 may need guidance for it.
-- Still to run: entries for an IPv4 address and for a public host name, the
-  tap count, step 4 (needs the terminal view of M2) and step 5.
+  prompt. The second run, below, recorded it.
+
+Second run, the same day, with build 0.1.0 (2), for user `gh-runner` with
+the host typed as `griffin` and a Passwords entry titled "Crane
+(gh-runner)":
+
+- The system's list is headed "Choose a password to use for "OwnTerm"". The
+  owner found the entry by searching for "Gh".
+- The prompt comes on choosing the entry, before the fill, not after the
+  sheet closes. It reads: "Use the password for "Crane (gh-runner)" with
+  the app "OwnTerm"? Add this app to have AutoFill suggest this password
+  the next time you sign in to "OwnTerm"." The choices are Use Password
+  Once (highlighted), Use & Add App, and Cancel.
+- The field was then filled in one step (20 characters at once). Which
+  choice was tapped is not recorded. No prompt is visible on the screen
+  after the sheet closed.
+- It is a prompt to link the entry to the app, not to save a password. The
+  link is to OwnTerm as a whole because iOS is given no host. Section 4.5
+  now has the prompt as step 6.
+- Taps from the sheet to a filled field: the key or Passwords, Face ID, the
+  search text, the entry, Use Password Once. One more than planned.
+
+Third run, the same day, with build 0.1.0 (3), after the owner had tapped
+Use & Add App for the `gh-runner` entry:
+
+- The keyboard is up when the sheet appears. iOS hides it in screenshots of
+  a secure field, which is why the second run's screenshot showed none.
+- For a different user and host (`ownterm@example.com`) the sheet offered
+  "Choose a saved password to use" with four choices: "gh-runner", marked
+  "password for this app — Passwords"; 1Password; Passwords; and Cancel. So
+  an added entry is offered for any user and host, as the wording said.
+- The entry is shown by its user name, not by its title "Crane
+  (gh-runner)".
+- 1Password is installed on the device and is offered as a source. A fill
+  from it has not been run.
+- The owner finds this useful: the list shows the passwords added to
+  OwnTerm. Section 4.5 records the decision to advise Use & Add App.
+- Still to run: add a second entry and see how the two are listed, above
+  all two entries with the same user name; count the taps from the list to
+  a filled field; a fill from 1Password; entries for an IPv4 address and
+  for a public host name; step 4 (needs the terminal view of M2).
 
 Steps:
 
@@ -1691,7 +1748,8 @@ Steps:
 
 Pass: all three entries can be created and filled; the fill lands in the
 field after Face ID with the sheet still present; no save prompt to Apple
-Passwords appears after dismissal. Record the tap count.
+Passwords appears after dismissal. Record the tap count. The prompt to add
+the app, which comes before the fill, is not that save prompt.
 
 Fail: Passwords rejects non-URL websites, or the key icon is not offered for
 the field. Then the host editor's guidance changes to match what is accepted
