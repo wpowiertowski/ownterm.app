@@ -1269,6 +1269,8 @@ and the app and runs the terminal and UI layers on a simulator. Device tests
 are manual. The Linux job, the bridge tests on macOS and an unsigned simulator build of
 the app exist since M0 and M1; the terminal and UI layers join with the milestones that
 add them. Xcode Cloud builds the TestFlight archives ([RELEASING.md](RELEASING.md)).
+A change that touches only documentation (Markdown files, `docs/`, `LICENSE`) starts no
+run.
 
 ## 11. v1 scope
 

@@ -45,4 +45,5 @@ To run the app, build the bridge once with `scripts/build-bridge.sh ios`, then o
 
 CI runs the Swift, Go and test-server steps on Linux. On macOS it runs the bridge tests and
 the iOS xcframework build, checks that the committed Xcode project matches `project.yml`,
-and builds the app for the simulator.
+and builds the app for the simulator. A pull request that changes only documentation
+(Markdown files, `docs/`, `LICENSE`) starts no CI run, so it shows no checks.
