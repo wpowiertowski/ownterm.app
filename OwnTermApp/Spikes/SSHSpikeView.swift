@@ -30,6 +30,7 @@ struct SSHSpikeView: View {
             if Scripted.password != nil {
                 await model.connect(host: host, user: user, viaTailnet: viaTailnet, offerKey: offerKey)
                 await model.measureThroughput()
+                await model.testControlMode()
                 model.printTranscript()
             }
             #endif
@@ -159,10 +160,14 @@ struct SSHSpikeView: View {
                 Task { await model.measureThroughput() }
             }
             .disabled(model.measuring)
+            Button(model.testingControlMode ? "Testing…" : "Test tmux control mode") {
+                Task { await model.testControlMode() }
+            }
+            .disabled(!model.canTestControlMode)
         } header: {
             Text("Shell")
         } footer: {
-            Text("A login shell in an 80 by 24 terminal, shown as plain text: full-screen programs will not draw. The terminal view comes with milestone M2.")
+            Text("A login shell in an 80 by 24 terminal, shown as plain text: full-screen programs will not draw. The terminal view comes with milestone M2. The tmux test makes a session named ownterm-test-… on the server, types one command into it and removes it.")
         }
     }
 

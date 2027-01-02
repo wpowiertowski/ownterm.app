@@ -2,6 +2,7 @@ import BridgeKit
 import Core
 import Foundation
 import Observation
+import TmuxKit
 
 /// Drives the M1 test screen (docs/ARCHITECTURE.md, milestone M1): connect over the tailnet
 /// or directly, authenticate with a key or a password, run a shell in a terminal, and
@@ -49,6 +50,9 @@ final class SSHSpikeModel {
     private(set) var transcript = ""
     private(set) var measuring = false
     private(set) var key: GeneratedSSHKey?
+    /// What the probe found on the connected server.
+    private(set) var tmux = TmuxProbe.missing
+    private(set) var testingControlMode = false
 
     // The questions the connection is waiting on. The view presents them.
     private(set) var hostKeyQuestion: HostKeyQuestion?
@@ -147,6 +151,7 @@ final class SSHSpikeModel {
         self.shell = nil
         state = .idle
         measuring = false
+        tmux = .missing
         await shell?.close()
         await session?.close()
     }
@@ -160,21 +165,78 @@ final class SSHSpikeModel {
         }
     }
 
-    /// What the session chooser of section 4.4 will ask a server.
+    /// What the session chooser of section 4.4 asks a server.
     private func probe(_ session: any SSHSession) async {
         do {
-            let version = try await session.run("command -v tmux >/dev/null && tmux -V")
-            guard version.status.succeeded else {
-                append("tmux: not installed")
-                return
+            let result = try await session.run(TmuxProbe.command)
+            tmux = TmuxProbe.parse(output: String(decoding: result.output, as: UTF8.self), exitCode: result.status.code)
+            switch tmux {
+            case .missing:
+                append("tmux: not found (probe exit \(result.status.code.map(String.init) ?? "none"))")
+            case .found(let path, let version, let sessions):
+                let list = sessions.map { session in
+                    "\(SessionName.display(session.name)) (\(session.windows) windows, \(session.attachedClients) attached)"
+                }
+                append("tmux \(version) at \(path), control mode \(version.supportsControlMode ? "supported" : "not supported"); "
+                    + "sessions: \(list.isEmpty ? "none" : list.joined(separator: ", "))")
             }
-            let sessions = try await session.run(
-                "tmux list-sessions -F '#{session_name} (#{session_windows} windows, #{session_attached} attached)' 2>/dev/null")
-            let names = sessions.text.split(separator: "\n")
-            append("\(version.text); sessions: \(names.isEmpty ? "none" : names.joined(separator: ", "))")
         } catch {
             append("tmux probe failed: \(error)")
         }
+    }
+
+    /// Whether the control-mode test can run: connected, with a tmux that supports it.
+    var canTestControlMode: Bool {
+        guard session != nil, !testingControlMode, case .found(_, let version, _) = tmux else { return false }
+        return version.supportsControlMode
+    }
+
+    /// Runs tmux's control mode once on the connected server, in a session made for the
+    /// test and removed after it: create, resize, type a command, read its output, capture
+    /// the screen. The terminal view of milestone M2 is built on these steps.
+    func testControlMode() async {
+        guard let session, canTestControlMode, case .found(let path, let version, let sessions) = tmux else { return }
+        testingControlMode = true
+        defer { testingControlMode = false }
+        let name = "ownterm-test-" + SessionName.generate(avoiding: sessions.map(\.name))
+        let clock = ContinuousClock()
+        let started = clock.now
+        func elapsed() -> String { (clock.now - started).formatted(.units(allowed: [.milliseconds], width: .narrow)) }
+        let output = ControlModeOutputLog()
+        do {
+            let channel = try await session.open(TmuxLaunch.request(TmuxLaunch.create(session: name, tmux: path)))
+            let client = TmuxControlClient(channel: channel) { event in await output.take(event) }
+            do {
+                try await client.attached()
+                append("control mode: session \(name) created after \(elapsed())")
+                try await client.command(TmuxCommand.resize(Self.terminalSize))
+                let panes = try await client.command(TmuxCommand.listPanes).text.compactMap(PaneInfo.init(line:))
+                guard let pane = panes.first else { throw TmuxError.rejected("tmux listed no pane") }
+                append("control mode: pane \(pane.pane), \(pane.size.columns)x\(pane.size.rows)")
+                for command in TmuxCommand.sendKeys(Array("echo control-$((6*7))\r".utf8), to: pane.pane) {
+                    try await client.command(command)
+                }
+                let deadline = clock.now + .seconds(10)
+                while !(await output.text.contains("control-42")), clock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                let seen = await output.text.contains("control-42")
+                let screen = try await client.command(TmuxCommand.capture(pane.pane, history: nil))
+                let captured = screen.text.contains { $0.hasSuffix("control-42") }
+                append("control mode: typed a command; output \(seen ? "arrived" : "did not arrive") after \(elapsed()); "
+                    + "capture has \(screen.lines.count) lines and \(captured ? "shows" : "does not show") the output")
+                _ = try? await client.command("kill-session")
+                let end = await client.ended()
+                append("RESULT control mode on tmux \(version): \(seen && captured ? "works" : "FAILED"), ended as \(end), \(elapsed())")
+            } catch {
+                append("RESULT control mode on tmux \(version): FAILED after \(elapsed()): \(error)")
+                await client.close()
+                _ = try? await session.run("\(TmuxQuote.shell(path)) kill-session -t \(TmuxQuote.shell("=" + name))")
+            }
+        } catch {
+            append("RESULT control mode on tmux \(version): FAILED to start after \(elapsed()): \(error)")
+        }
+        if self.session != nil { await probe(session) }
     }
 
     private func openShell(_ session: any SSHSession, connection current: Int) async throws(SSHError) {
@@ -485,4 +547,16 @@ struct ControlSequenceFilter {
         }
         flush()
     }
+}
+
+/// The output of the panes of one control-mode client, kept short.
+private actor ControlModeOutputLog {
+    private var bytes: [UInt8] = []
+
+    func take(_ event: ControlModeEvent) {
+        guard case .output(_, let piece, _) = event else { return }
+        bytes = Array((bytes + piece).suffix(8000))
+    }
+
+    var text: String { String(decoding: bytes, as: UTF8.self) }
 }

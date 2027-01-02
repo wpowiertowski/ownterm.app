@@ -22,6 +22,7 @@
 		D45F38EB7743E9F35A5E20CD /* Core in Frameworks */ = {isa = PBXBuildFile; productRef = 1F2355C04D012F9BBBB0241F /* Core */; };
 		D85AF9F74217CDCD8D02BC12 /* OwnTermBridge.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 124A8FA24ACFE3EC5BBF6DA4 /* OwnTermBridge.xcframework */; };
 		F5D48A3993BD0F3499791840 /* SpikeKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65DE6A7155C12E6D402F8254 /* SpikeKeychain.swift */; };
+		F5E58C02942B7EC65E4B3D86 /* TmuxKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9A9B66C7DA170EE059268E26 /* TmuxKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -50,6 +51,7 @@
 			files = (
 				06AE8B3AA966FB5DEE6E2154 /* BridgeKit in Frameworks */,
 				D45F38EB7743E9F35A5E20CD /* Core in Frameworks */,
+				F5E58C02942B7EC65E4B3D86 /* TmuxKit in Frameworks */,
 				D85AF9F74217CDCD8D02BC12 /* OwnTermBridge.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -138,6 +140,7 @@
 			packageProductDependencies = (
 				37C8AFEB655042C4BC252DEB /* BridgeKit */,
 				1F2355C04D012F9BBBB0241F /* Core */,
+				9A9B66C7DA170EE059268E26 /* TmuxKit */,
 			);
 			productName = OwnTerm;
 			productReference = 4180B981103C3BA4F888B825 /* OwnTerm.app */;
@@ -434,6 +437,10 @@
 		37C8AFEB655042C4BC252DEB /* BridgeKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = BridgeKit;
+		};
+		9A9B66C7DA170EE059268E26 /* TmuxKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TmuxKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
