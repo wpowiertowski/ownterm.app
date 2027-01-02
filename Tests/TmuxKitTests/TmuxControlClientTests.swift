@@ -1,45 +1,8 @@
 import Core
 import Foundation
 import Testing
+import TestSupport
 @testable import TmuxKit
-
-/// A channel that plays tmux: the test decides what "tmux" says and sees what was written.
-final class FakeChannel: SSHChannel, @unchecked Sendable {
-    let output: AsyncThrowingStream<Data, any Error>
-    let errorOutput = AsyncThrowingStream<Data, any Error> { $0.finish() }
-    private let feed: AsyncThrowingStream<Data, any Error>.Continuation
-    private let lock = NSLock()
-    private var lines: [String] = []
-    private var closes = 0
-    /// Called with each line the client writes.
-    var onWrite: (@Sendable (String, FakeChannel) -> Void)?
-    var failWrites = false
-
-    init() {
-        (output, feed) = AsyncThrowingStream<Data, any Error>.makeStream()
-    }
-
-    var written: [String] { lock.withLock { lines } }
-    var closeCount: Int { lock.withLock { closes } }
-
-    func say(_ text: String) { feed.yield(Data(text.utf8)) }
-    func end(_ error: (any Error)? = nil) { feed.finish(throwing: error) }
-
-    func write(_ data: Data) async throws(SSHError) {
-        if failWrites { throw SSHError(.connectionLost, "the connection was lost") }
-        let line = String(decoding: data, as: UTF8.self)
-        lock.withLock { lines.append(line) }
-        onWrite?(line, self)
-    }
-
-    func closeInput() async throws(SSHError) {}
-    func resize(_ size: TerminalSize) async throws(SSHError) {}
-    func exitStatus(timeout: Duration) async -> Core.ExitStatus? { nil }
-    func close() async {
-        lock.withLock { closes += 1 }
-        feed.finish()
-    }
-}
 
 /// Collects what the handler is given.
 actor Seen {
@@ -231,4 +194,93 @@ actor Gate {
         for waiter in waiters { waiter.resume() }
         waiters = []
     }
+}
+
+// MARK: - Lines of several commands, answered in the reader's order
+
+/// A fake tmux that answers each command of a line, and drops the rest of the line after
+/// one it does not know, as tmux does.
+private func lineChannel(before: String = "", after: String = "") -> FakeChannel {
+    let channel = FakeChannel()
+    let counter = Counter()
+    channel.onWrite = { line, channel in
+        var text = before
+        for part in line.dropLast().components(separatedBy: " ; ") {
+            let number = counter.next()
+            if part == "bogus" {
+                text += "%begin 1 \(number) 1\nunknown command: bogus\n%error 1 \(number) 1\n"
+                break
+            }
+            text += "%begin 1 \(number) 1\nran \(part)\n%end 1 \(number) 1\n"
+        }
+        channel.say(text + after)
+    }
+    return channel
+}
+
+/// Collects, in order, what the handler and the answers are given.
+private actor Order {
+    private(set) var steps: [String] = []
+    func add(_ step: String) { steps.append(step) }
+    func add(_ replies: [Result<CommandReply, TmuxError>]) {
+        steps.append(replies.map { reply in
+            switch reply {
+            case .success(let reply): reply.text.joined(separator: "|")
+            case .failure(let error): "\(error)"
+            }
+        }.joined(separator: ", "))
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func aLineOfCommandsIsAnsweredOnceBetweenTheEventsAroundIt() async throws {
+    let channel = lineChannel(before: "%output %0 before\n", after: "%output %0 after\n")
+    let order = Order()
+    let client = TmuxControlClient(channel: channel) { event in
+        if case .output(_, let bytes, _) = event { await order.add("output \(String(decoding: bytes, as: UTF8.self))") }
+    }
+    channel.say("%begin 1 5 0\n%end 1 5 0\n")
+    await client.send("one ; two ; three", parts: 3) { await order.add($0) }
+    // A command behind the line: its reply shows that the line's replies were counted.
+    #expect(try await client.command("list-windows").text == ["ran list-windows"])
+    #expect(await order.steps == ["output before", "ran one, ran two, ran three", "output after", "output before", "output after"])
+    await client.close()
+}
+
+@Test(.timeLimit(.minutes(1))) func aFailingCommandEndsItsLine() async throws {
+    let channel = lineChannel()
+    let order = Order()
+    let client = TmuxControlClient(channel: channel) { _ in }
+    channel.say("%begin 1 5 0\n%end 1 5 0\n")
+    await client.send("one ; bogus ; three", parts: 3) { await order.add($0) }
+    // tmux sent two replies for three commands. The next command still gets its own.
+    #expect(try await client.command("four").text == ["ran four"])
+    #expect(await order.steps == ["ran one, rejected(\"unknown command: bogus\")"])
+
+    // A line that cannot be sent is answered at once, and nothing is written.
+    let before = channel.written.count
+    await client.send("a\nb", parts: 2) { await order.add($0) }
+    #expect(await order.steps.last == "invalidCommand")
+    #expect(channel.written.count == before)
+    await client.close()
+}
+
+@Test(.timeLimit(.minutes(1))) func anUnfinishedLineIsAnsweredWhenTheClientEnds() async throws {
+    // tmux answers the first of three commands and then goes away.
+    let channel = FakeChannel()
+    channel.onWrite = { _, channel in
+        channel.say("%begin 1 7 1\nran one\n%end 1 7 1\n%exit\n")
+        channel.end()
+    }
+    let order = Order()
+    let client = TmuxControlClient(channel: channel) { _ in }
+    channel.say("%begin 1 5 0\n%end 1 5 0\n")
+    await client.send("one ; two ; three", parts: 3) { await order.add($0) }
+    #expect(await client.ended() == .exited(reason: nil))
+    // The answer comes from a task of its own if the end was there before anyone waited.
+    for _ in 0..<200 where await order.steps.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await order.steps == ["ran one, ended(TmuxKit.TmuxEnd.exited(reason: nil))"])
+
+    // After the end, a line is answered with the end.
+    await client.send("four") { await order.add($0) }
+    #expect(await order.steps.last == "ended(TmuxKit.TmuxEnd.exited(reason: nil))")
 }

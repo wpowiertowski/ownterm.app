@@ -391,13 +391,60 @@ How it works:
    that started it, because until then the terminal echoes. A command line
    of 20 kB arrives whole through a PTY on Linux and on macOS (**tested**
    on the development Mac); pasted text is still sent in pieces.
-3. On attach, for the pane being shown, the app sends `capture-pane -p -e -J`
-   with a history limit, then queries cursor position and screen modes, and
-   only then starts applying `%output`. tmux orders replies and notifications
-   on one stream, so nothing is lost between the two. iTerm2 uses the same
-   sequence (**verified**,
+3. On attach the app brings its terminal up to date from a snapshot of the
+   pane, and only then applies `%output`. iTerm2 works the same way
+   (**verified**,
    [TmuxWindowOpener.m](https://github.com/gnachman/iTerm2/blob/master/sources/tmux/TmuxWindowOpener.m),
-   read for behaviour only; no code is copied).
+   read for behaviour only; no code is copied). Built as
+   `TmuxCommand.snapshot`, `PaneSnapshot` and `PaneRestore` in `TmuxKit`
+   and `TmuxPaneBackend` in `SessionCore`; **tested** against tmux 3.4 with
+   a shell, vim and htop.
+
+   The snapshot is one line of four commands:
+
+   | Command | Gives |
+   |---|---|
+   | `display-message -p -t %N '<format>'` | Size, history length, cursor, the alternate screen's saved cursor, and the modes: cursor keys, keypad, insert, wrap, origin, mouse, scroll region, tab stops, title |
+   | `capture-pane -p -e -J -t %N -S 0` | The visible screen, with colours |
+   | `capture-pane -p -e -J -t %N -q -a -S 0` | The main screen behind an alternate one; with `-q` an empty line if there is none |
+   | `capture-pane -p -e -J -t %N -S -<limit> -E -1` | The history above the screen |
+
+   It is one line because tmux runs the commands of a line with nothing in
+   between, so the state and the text belong to the same moment. Two things
+   about such a line were learnt and are **tested** (tmux 3.4 and 3.8a):
+   each command gets a reply block of its own, and a command that fails
+   ends the line, so fewer blocks come back. The client counts on both.
+   With no history tmux turns the last range around and prints the
+   screen's first row; the app ignores that reply when the history length
+   is 0.
+
+   The terminal is reset and fed the snapshot as ordinary output: the
+   history lines, which scroll up through the screen as they once did; line
+   feeds that push them above it; the main screen; for a full-screen
+   program the saved cursor, the switch to the alternate screen and that
+   screen; then the modes that differ from a reset terminal, and the
+   cursor. So leaving vim brings back the shell's screen, though the
+   terminal never saw the shell draw it. Details that matter:
+
+   - tmux writes a colour only where it changes and carries it from one
+     line to the next. The app ends each line with a reset and sets the
+     carried colours again on the next, because a terminal fills a row
+     that scrolls in with the colour of the moment.
+   - `-J` gives a wrapped line as one line, and the terminal wraps it
+     again. The app follows the line's width itself (escape sequences,
+     wide and joining characters) to know whether it ended in the last
+     column, where the rest of the row must not be cleared.
+   - Not restored, because tmux does not tell: the colours a program had
+     set for text it has not written yet, and its character set. Programs
+     set both before they write.
+
+   The snapshot's replies and the pane's output come on one stream, and the
+   client hands both to the backend in that order. Output that arrives
+   before the replies is already in the snapshot and is dropped; output
+   after them is applied. A new snapshot is taken when the shown pane
+   changes, when its size changes (`%layout-change`), and after a pause
+   (step 5). A pane that cannot be read three times in a row ends the
+   backend instead of being asked for again.
 4. Keystrokes are sent with `send-keys`. The app reports its size with
    `refresh-client -C`.
 5. Flow control uses `pause-after`. After a `%pause` the app resumes the pane
@@ -426,11 +473,15 @@ How it works:
      control client after five minutes. The plan keeps `pause-after`.
 
 The control-mode client is `TmuxControlClient` in `TmuxKit`. Replies find
-their commands by order, so it sends one command per line and never a line
-tmux would not answer (an empty line detaches; a comment gets no reply).
-Everything else goes to one handler, in order, and the client does not read
-on until the handler returns: that is what carries backpressure from the
-terminal to tmux's flow control.
+their commands by order, so it never sends a line tmux would not answer (an
+empty line detaches; a comment gets no reply), and for a line of several
+commands it knows how many replies to expect. Everything else goes to one
+handler, in order, and the client does not read on until the handler
+returns: that is what carries backpressure from the terminal to tmux's flow
+control. The backend's events are pulled by the terminal one at a time; when
+more than 1 MB of output waits, the backend stops taking from the client.
+**tested** against tmux 3.4: a terminal held for four seconds under `yes` is
+started over from a snapshot and shows what tmux shows.
 
 v1 keeps control mode small: tmux windows appear as native tabs, and one
 pane is shown at a time with a pane switcher. Drawing split layouts natively
@@ -916,7 +967,6 @@ tmux control-mode pane or from a raw PTY channel.
 public protocol TerminalEngine: AnyObject {
     var size: TerminalSize { get }
     func feed(_ bytes: Data)                              // output from the backend
-    func seedHistory(_ lines: Data)                       // on control-mode attach
     func reset()
     var selectedText: String? { get }                     // wrapped lines already joined
     var delegate: (any TerminalEngineDelegate)? { get set }
@@ -931,12 +981,24 @@ public protocol TerminalEngineDelegate: AnyObject {
 }
 
 public protocol TerminalBackend: Sendable {
-    var output: AsyncThrowingStream<BackendEvent, Error> { get }   // .bytes, .history, .reset, .ended
-    func send(_ bytes: Data) async throws
-    func paste(_ text: String) async throws                        // backend applies bracketed paste
-    func resize(_ size: TerminalSize) async throws
+    var events: AsyncStream<BackendEvent> { get }    // pulled one at a time; for one consumer
+    func send(_ bytes: Data) async
+    func paste(_ text: String) async                 // backend applies bracketed paste
+    func resize(_ size: TerminalSize) async
+    func close() async                               // a tmux session keeps running
+}
+
+public enum BackendEvent {
+    case reset(TerminalSize)     // start the terminal over at this size
+    case output(Data)
+    case ended(BackendEnd)       // .exited(reason), .closed, .lost(message)
 }
 ```
+
+There is no separate event for history: after a `.reset` the tmux backend
+sends the scrollback and the screen as output (section 4.4, step 3), so the
+engine needs no second way in. The methods do not throw; a failure arrives
+as `.ended(.lost)`, in order with the output before it.
 
 `SessionCore` provides three backends: `TmuxPaneBackend` (control mode),
 `PTYBackend` wrapping plain tmux, and `PTYBackend` wrapping a login shell.
@@ -1287,7 +1349,7 @@ themselves.
 | Unit | Record merge rules (later edit wins, tombstones, out-of-order arrival, key arriving after its host), `TmuxKit` parser (escapes, partial lines, interleaved replies and notifications), state machine transitions with fake transport and clock, reconnect policy, known-hosts logic, key and signature encoding, paste sanitising | Linux and macOS, `swift test` | nothing |
 | Bridge | Go bridge against a real `sshd`: every auth method, host key callback, jump host, keepalive, forced disconnect | Linux, `go test` with containers | Docker |
 | Integration | `SessionCore` + `TmuxKit` + bridge against containerised `sshd` and tmux: attach, history sync, reattach, lost session, no tmux, old tmux | Linux and macOS | Docker |
-| Terminal | Engine adapter: wrapped-line copy, OSC 52 delegate, bracketed paste, seeded history, against recorded byte streams | macOS, iOS simulator | Xcode |
+| Terminal | Engine adapter: wrapped-line copy, OSC 52 delegate, bracketed paste, history from a snapshot, against recorded byte streams | macOS, iOS simulator | Xcode |
 | UI | Launch, host editing, connect to a container, type, select, copy, paste; password sheet | iOS simulator, XCUITest | Xcode, Docker on the CI host |
 | Sync | `SyncKit` against a fake CloudKit database: upload, fetch, conflict, account change, zone reset | macOS, `swift test` | nothing |
 | Device | Suspend and resume, network switch, Tailscale, AutoFill, Secure Enclave, memory, iCloud sync and resume across two devices | Physical iPhone and iPad | manual checklist |
@@ -1543,9 +1605,21 @@ State on 2 January 2027:
   client ended with tmux's `%exit`, 3.9 seconds in all. So the protocol
   holds on the newest tmux and on macOS. Not yet run against tmux 3.2, the
   oldest the app supports.
-- Not started: the terminal view (SwiftTerm), the attach sequence of
-  section 4.4 step 3 for vim and htop, the session chooser's screen, and
-  the fallbacks.
+- The terminal backends are built in `SessionCore`: `TmuxPaneBackend`,
+  which attaches to a session and keeps a terminal in step with one pane
+  (section 4.4, step 3), and `PTYBackend` for plain tmux and a login
+  shell. The tests feed the backend's events to SwiftTerm's engine without
+  a view, on macOS and on Linux, and compare what it shows with what tmux
+  says the pane shows: rows, cursor, alternate screen and cursor-key mode.
+  Against tmux 3.4 in the container, a second terminal that attaches gets
+  a shell's screen with its history and a line wrapped over three rows,
+  vim (and the shell's screen again after `:q`), and htop; a change of
+  size, a pause under `yes`, the session's end and a detach are covered.
+  That is the third criterion above for the engine; on a device it waits
+  for the view.
+- Not started: the terminal view (SwiftTerm) with the key bar, the session
+  chooser's screen, selection and copy (S2's device steps), and the choice
+  of the fallbacks.
 
 ### M3. Connection state machine
 
