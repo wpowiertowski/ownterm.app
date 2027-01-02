@@ -312,7 +312,7 @@ Details the design depends on:
 | Expired login | An expired node key puts the node in `NeedsLogin`. `Status.Self.KeyExpiry` allows a warning in advance. Default expiry is 180 days. | State: **verified** ([local.go](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/local.go)). 180 days: **observed** in spike S1 (a node signed in on 1 January 2027 was given a key that expires on 30 June 2027) |
 | Binary size | A third-party Flutter plugin reports about 23 MB for an iOS tsnet archive, about 14 MB after App Store compression. | **assumption** (third-party figure, [tsnet_flutter](https://pub.dev/documentation/tsnet_flutter/0.3.0)). First measurement with tsnet 1.106.8 and `ts_omit_logtail`: the device archive is 26.3 MB, and it grows the executable of an unsigned Release build from 1.2 MB to 19.1 MB (8.0 MB when the app bundle is zipped). The App Store download size is still to be read from a TestFlight build |
 | Memory | No current figure found for in-app tsnet. The 50 MB-class limits that constrain Tailscale's own app apply to Network Extensions, not to code running inside the app process. | First measurement (spike S1, iPhone Air): 48 MB for the whole app with the node signed in and idle. Not yet measured with a connection open |
-| Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists, and tsnet's own comment says a rebind should be followed by a re-STUN. On Apple systems tsnet also expects the app to name the interface that carries the default route (`netmon.UpdateLastKnownDefaultRouteInterface`), as Tailscale's own apps do from `NWPathMonitor`. So on every new network path and on every foreground the app tells the bridge the current interface; the bridge passes it on, makes the node re-read the network, rebinds and re-STUNs. If a dial then fails, the node is restarted. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go), `defaultroute_darwin.go`, `magicsock.go` at v1.106.8). Spike S1 on an iPhone: a rebind alone was enough after 4 minutes suspended on the same Wi-Fi, and was not enough after a change from Wi-Fi to cellular. With the interface report the same change recovered without a restart, 1.45 seconds after the app became active: **verified** on an iPhone |
+| Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists, and tsnet's own comment says a rebind should be followed by a re-STUN. On Apple systems tsnet also expects the app to name the interface that carries the default route (`netmon.UpdateLastKnownDefaultRouteInterface`), as Tailscale's own apps do from `NWPathMonitor`. So on every new network path and on every foreground the app tells the bridge the current interface; the bridge passes it on, makes the node re-read the network, rebinds and re-STUNs. If a dial then fails, the node is restarted. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go), `defaultroute_darwin.go`, `magicsock.go` at v1.106.8). Spike S1 on an iPhone: a rebind alone was enough after 4 minutes suspended on the same Wi-Fi, and was not enough after a change from Wi-Fi to cellular. With the interface report the same change recovered without a restart, 1.45 seconds after the app became active, and after 1 hour 17 minutes suspended it recovered without a restart in 1.92 seconds: **verified** on an iPhone |
 | Loopback listener | The SOCKS5 and LocalAPI loopback listener goes stale after iOS suspends the app. The recommended design never uses it. | **verified** ([tailscale#20060](https://github.com/tailscale/tailscale/issues/20060), open) |
 | SSH connections across suspend | Assumed dead after any suspend longer than a few seconds. The state machine always opens a new SSH connection. | **assumption**, conservative |
 | Log upload | tsnet uploads node logs to Tailscale's log service by default. OwnTerm disables this with the build tag `ts_omit_logtail`, set in `scripts/build-bridge.sh`: with it, tsnet returns before it creates the uploader. The bridge also calls `envknob.SetNoLogsNoSupport()`, which tells the control server that the node sends no logs; tsnet's own uploader does not consult that setting, so the tag is the switch that matters. | **verified** in source at v1.106.8 (tsnet.go, `feature/buildfeatures`); not yet confirmed by inspecting traffic (M1 exit criterion) |
@@ -1473,10 +1473,11 @@ Accepted when:
 
 State on 2 January 2027:
 
-- S1 is closed: its fail case occurred in no run. The last long suspend
-  ended with the app's process gone, which section 7 now handles as a
-  return path of its own. The time a cold start takes on a device is still
-  to record (Appendix A).
+- S1 is closed: its fail case occurred in no run. After 1 hour 17 minutes
+  suspended and a change from Wi-Fi to cellular the node recovered without
+  a restart in 1.9 seconds. One long suspend ended with the app's process
+  gone, which section 7 now handles as a return path of its own. The time
+  a cold start takes on a device is still to record (Appendix A).
 - The SSH client is built: the bridge connects, asks the app about the host
   key and the credentials, and runs shells and commands; `BridgeKit`
   implements the protocols of section 6 on it. Tested against `sshd` in
@@ -1636,7 +1637,10 @@ approved by App Review.
 Questions the plan cannot answer without a device or an outside party:
 
 1. Does a tsnet node resume after a long suspend with a rebind, or does it
-   need a restart? How long does each take? (M1)
+   need a restart? How long does each take? Answered by S1: after 1 hour
+   17 minutes and a change of network it resumed without a restart, once
+   the app named the current interface, in 1.9 seconds; a restart takes
+   about 3 seconds to reach `Running`. A cold start is still to time.
 2. How much memory and download size does the bridge add? (M1)
 3. Does the Passwords app accept a bare host name, a MagicDNS short name and
    an IP address as an entry's website, and how many taps does a fill take?
@@ -1739,12 +1743,19 @@ First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1):
   as a new process, and then nothing of the node or the session is left in
   memory. The recovery of section 4.3 does not cover this. The return path
   is now a row of section 7 and a criterion of M3.
-- Whether a rebind alone is enough after an hour, in a process that
-  survives, was not answered by any run. It is no longer needed: when the
-  dial after a rebind fails the recovery restarts the node, which took
-  4.9 seconds in the run above.
+- The long suspend once more, the same day, with build 0.1.0 (6) or (7)
+  (the screenshot does not show which): suspended for 1 hour 17 minutes
+  33 seconds with a change from Wi-Fi to cellular, and the process
+  survived. The app told the node of `pdp_ip0`, the node's default
+  interface went from `en0` to `pdp_ip0` in 15 ms, and the dial through the
+  tailnet succeeded **without a node restart**, 1.92 seconds after the app
+  became active. App memory was 47 MB. The criterion is met, and this is
+  the case goal 1 names: an hour away and a changed network.
+- So after an hour the procedure of section 4.3 recovers the node without a
+  restart when the process survives. The restart stays as the fallback for
+  a failed dial; it took 4.9 seconds in the first long run.
 - The spike's fail case, a node that cannot recover or that needs a new
-  sign-in, did not occur in any run. S1 is closed on that basis.
+  sign-in, did not occur in any run. S1 is closed.
 - Still to record: how long a cold start takes on a device. From build
   0.1.0 (7) the screen measures it: when it opens in a new process and the
   node was running before, it says how the last process ended (and whether
