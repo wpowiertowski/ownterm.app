@@ -10,7 +10,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 | Spike | Screen | Status |
 |---|---|---|
 | S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with no new sign-in, but two recoveries ran at once and one restarted the node, so the run has to be repeated with build 0.1.0 (3). |
-| S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill works for an entry found by searching. On choosing the entry iOS asks whether to use the password once or to add the app to it. What adding does is still to test. |
+| S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill works for an entry found by searching. On choosing the entry iOS asks whether to use the password once or to add the app to it. An added entry is then offered on every host's sheet, which the plan now uses as the list of server passwords. How two entries with the same user name are listed is still to test. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
 ## S1. Tailscale node
@@ -72,12 +72,15 @@ paste) or by typing. The password is never shown, logged or stored.
    select it. Count the taps from the sheet appearing to the field being filled.
 4. Tap Connect. The outcome line says whether the text was filled or typed.
 5. On choosing an entry, iOS asks whether to use the password with the app "OwnTerm":
-   Use Password Once, Use & Add App, or Cancel. Tap Use Password Once for the cases above.
-   Then, for one entry only, tap Use & Add App, open the sheet for a different user and
-   host, and note what iOS now suggests there: above the keyboard and at the top of the
-   password list. Note also whether the Passwords app shows OwnTerm on that entry and lets
-   you remove it again.
-6. Repeat once with a third-party password manager enabled as an AutoFill provider.
+   Use Password Once, Use & Add App, or Cancel. Tap Use & Add App. From then on the sheet
+   offers that entry for any user and host, under "Choose a saved password to use".
+6. Add a second entry the same way, then a third whose user name equals one already
+   added. Note how the list tells them apart: by user name only, or with the title or
+   website as well.
+7. Count the taps from the sheet appearing to the field being filled when the entry is
+   picked from that list, and note whether Face ID is asked for.
+8. Fill once from a third-party password manager, if one is enabled as an AutoFill
+   provider. It appears in the same list.
 
 Step 4 of the appendix, the same sheet over a terminal view that holds the keyboard
 focus, has to wait for the terminal view of milestone M2.

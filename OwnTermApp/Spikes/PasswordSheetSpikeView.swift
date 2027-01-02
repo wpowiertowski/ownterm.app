@@ -70,7 +70,7 @@ private struct PasswordSheet: View {
                         }
                         .onSubmit(connect)
                 } footer: {
-                    Text("Tap the key above the keyboard, or Passwords, to fill a saved password. When iOS asks, choose Use Password Once.")
+                    Text("Tap the key above the keyboard, or Passwords, to fill a saved password. When iOS asks, choose Use & Add App: the entry is then offered here next time.")
                 }
             }
             .navigationTitle("Password")

@@ -473,27 +473,35 @@ Exact user steps, first connection with a password stored in Apple Passwords:
    taps the entry.
 6. iOS asks: "Use the password for "(entry)" with the app "OwnTerm"?" with
    the choices Use Password Once, Use & Add App, and Cancel. The user taps
-   Use Password Once.
+   Use & Add App, which adds OwnTerm to the entry.
 7. The field is filled. The user taps Connect.
 8. After a successful login, OwnTerm asks once: "Save this password in
    OwnTerm?" If yes, it is stored in the Keychain and synced through iCloud
    Keychain (section 4.6). Later connections, on any of the user's devices,
    need only Face ID.
 
-Steps 3 to 7 were seen on an iPhone in spike S3, for an entry found by
-searching: **verified**. Step 6 was not in the plan before that run.
+A user who declines the OwnTerm save still has a short path next time. Once
+an entry has OwnTerm added, the sheet offers "Choose a saved password to
+use": each such entry, shown by its user name and marked "password for this
+app", then any other password manager, then Passwords for the full list.
+The search of step 5 is needed only for an entry not yet added.
+
+Steps 2 to 7 and that list were seen on an iPhone in spike S3:
+**verified**. Step 6 was not in the plan before that run.
+
+**Decision** (project owner, 1 January 2027): the app advises Use & Add
+App. The entries added to OwnTerm then form the user's list of server
+passwords, which is more useful than a search each time.
 
 Risks:
 
-- Steps 5 and 6 cost a search and a confirmation each time, unless the user
-  accepts the OwnTerm save.
-- Use & Add App links the entry to OwnTerm as a whole, not to one host:
-  iOS says it will then "suggest this password the next time you sign in to
-  "OwnTerm"". The suggestion would appear on every host's sheet, and one
-  tap could send one server's password to another server. What iOS shows
-  after accepting has not been tested. Until it has, the host editor and
-  the sheet's footer advise Use Password Once (**recommendation**; the
-  project owner decides after the next S3 run).
+- The list belongs to OwnTerm as a whole, not to one host: it is the same
+  on every host's sheet, and the user picks the entry. A wrong pick sends
+  one server's password to another server. The sheet names the user and
+  host above the field so that the pick can be checked against them.
+- The list showed an entry by its user name only, not by its title. Two
+  servers with the same user name may be hard to tell apart there. Not
+  tested yet (spike S3).
 - Users may expect OwnTerm to write to Apple Passwords, which it cannot.
   The host editor states this plainly.
 
@@ -1701,13 +1709,29 @@ the host typed as `griffin` and a Passwords entry titled "Crane
   after the sheet closed.
 - It is a prompt to link the entry to the app, not to save a password. The
   link is to OwnTerm as a whole because iOS is given no host. Section 4.5
-  now has the prompt as step 6 and the link as a risk.
+  now has the prompt as step 6.
 - Taps from the sheet to a filled field: the key or Passwords, Face ID, the
   search text, the entry, Use Password Once. One more than planned.
-- Still to run: tap Use & Add App for one entry, then open the sheet for a
-  different host and note what is suggested there; entries for an IPv4
-  address and for a public host name; step 4 (needs the terminal view of
-  M2) and step 5.
+
+Third run, the same day, with build 0.1.0 (3), after the owner had tapped
+Use & Add App for the `gh-runner` entry:
+
+- The keyboard is up when the sheet appears. iOS hides it in screenshots of
+  a secure field, which is why the second run's screenshot showed none.
+- For a different user and host (`ownterm@example.com`) the sheet offered
+  "Choose a saved password to use" with four choices: "gh-runner", marked
+  "password for this app — Passwords"; 1Password; Passwords; and Cancel. So
+  an added entry is offered for any user and host, as the wording said.
+- The entry is shown by its user name, not by its title "Crane
+  (gh-runner)".
+- 1Password is installed on the device and is offered as a source. A fill
+  from it has not been run.
+- The owner finds this useful: the list shows the passwords added to
+  OwnTerm. Section 4.5 records the decision to advise Use & Add App.
+- Still to run: add a second entry and see how the two are listed, above
+  all two entries with the same user name; count the taps from the list to
+  a filled field; a fill from 1Password; entries for an IPv4 address and
+  for a public host name; step 4 (needs the terminal view of M2).
 
 Steps:
 
