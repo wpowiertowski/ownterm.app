@@ -9,7 +9,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 
 | Spike | Screen | Status |
 |---|---|---|
-| S1. Embedded Tailscale node | S1: Tailscale node | Run on an iPhone and closed: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with a node restart and no new sign-in. A later long suspend ended with the app's process gone, which the plan now handles as a return path of its own. Still to record: the `RESULT cold start` line of step 6. |
+| S1. Embedded Tailscale node | S1: Tailscale node | Run on an iPhone and closed: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour 17 minutes with that change of network, the dial succeeded in 1.9 seconds without a node restart. One long suspend ended with the app's process gone, which the plan now handles as a return path of its own. A cold start on cellular reached `Running` in 3.2 seconds and a dial through the tailnet in 5.2 seconds. |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill works for an entry found by searching. On choosing the entry iOS asks whether to use the password once or to add the app to it. An added entry is then offered on every host's sheet, which the plan now uses as the list of server passwords. How two entries with the same user name are listed is still to test. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 | M1. SSH session (a milestone test, not a spike) | M1: SSH session | Built. Run in the simulator against a test server; not yet on a device. |
@@ -62,8 +62,8 @@ Limits of this version:
   backups. The Keychain store of section 4.6 is not built yet.
 - Nothing authenticates. The dial stops after the server's banner.
 - The recovery procedure has run on a device for short suspends, for a change from Wi-Fi
-  to cellular, and after 1 hour with a node restart. The cold start has been rehearsed in
-  the simulator only.
+  to cellular, and after more than 1 hour, where it needed no node restart. The cold
+  start has run on a device once, after the app was closed in the app switcher.
 - The Node section shows a warning, "getting OS base config is not supported". It is
   expected: the node cannot read the system's DNS settings on iOS.
 
