@@ -1497,6 +1497,10 @@ State on 2 January 2027:
   figure over a direct connection, which leaves the tailnet out, is open.
 - Still open: node state in the Keychain, the traffic check that log upload
   is off, the rest of S3, and S4.
+- Put off by the owner on 2 January, so that M2 can start: the direct
+  connection and the throughput over it, and the rest of S3. They need the
+  phone on the server's own network, or more entries in Passwords, and do
+  not hold M2.
 
 If it fails: fall back to libtailscale with libssh2 (sections 4.2 and 4.3),
 or, if tsnet itself cannot recover from suspend, restart the node on every
