@@ -19,7 +19,7 @@ The stack, with every choice approved by the project owner (section 13):
 | Terminal engine | SwiftTerm (MIT), behind a `TerminalEngine` protocol |
 | SSH | Go `golang.org/x/crypto/ssh` (BSD-3-Clause) |
 | Tailscale | `tsnet` (BSD-3-Clause) in the same Go archive as SSH, exposed to Swift through a small C API owned by this project |
-| tmux | Control mode on tmux 3.2 or later; plain `tmux new-session -A` on older tmux; plain shell with a warning when tmux is absent |
+| tmux | Control mode on tmux 3.2 or later; plain tmux in a PTY on older tmux; plain shell with a warning when tmux is absent. On opening a host the app lists its tmux sessions to attach to, or creates one with a typed or generated name |
 | Passwords | Native secure-field sheet, filled by the user through the system AutoFill key; optional save to the app's Keychain. The app cannot read from or write to Apple Passwords. |
 | Keys | Ed25519 synced through iCloud Keychain by default; Secure Enclave P-256 as the "this device only" choice; imported RSA and ECDSA |
 | Storage and sync | iCloud sync in v1: iCloud Keychain for keys, passwords and known hosts; local JSON files mirrored to the user's private CloudKit database for hosts, settings and session records. Tailscale node state stays on each device. |
@@ -331,8 +331,8 @@ in files protected by iOS data protection.
 
 The choice is between two ways of attaching:
 
-- **Plain:** run `tmux new-session -A -s <name>` in a PTY. tmux draws its
-  screen into the app's terminal.
+- **Plain:** run tmux in a PTY. tmux draws its screen into the app's
+  terminal.
 - **Control mode:** run tmux with `-C` or `-CC`. tmux sends a text protocol:
   pane output as `%output` lines, command replies between `%begin` and `%end`.
   The app feeds each pane's output to its own local terminal emulator.
@@ -363,11 +363,14 @@ because the app never receives the scrollback.
 How it works:
 
 1. After authentication the app runs a probe on an exec channel:
-   `command -v tmux && tmux -V`.
-2. tmux 3.2 or later: the app starts `tmux -C new-session -A -s <name>` on an
-   exec channel without a PTY. Control mode over plain pipes is **tested**;
-   the `new-session -A` form in control mode over SSH is an **assumption**
-   and the first thing M2 checks. `-CC` with a PTY is the alternative.
+   `command -v tmux && tmux -V`, followed by the session list described
+   under "Choosing a session" below.
+2. tmux 3.2 or later: the app starts tmux in control mode on an exec channel
+   without a PTY: `tmux -C attach-session -t =<name>` for an existing
+   session, `tmux -C new-session -s <name>` for a new one. Control mode over
+   plain pipes is **tested**; these two forms in control mode over SSH are
+   an **assumption** and the first thing M2 checks. `-CC` with a PTY is the
+   alternative.
 3. On attach, for the pane being shown, the app sends `capture-pane -p -e -J`
    with a history limit, then queries cursor position and screen modes, and
    only then starts applying `%output`. tmux orders replies and notifications
@@ -388,10 +391,29 @@ Servers without tmux, or with tmux older than 3.2:
 
 | Server | Behaviour |
 |---|---|
-| tmux older than 3.2 | Plain `tmux new-session -A -s <name>` in a PTY. Sessions persist. Selection covers the visible screen; older text needs tmux copy mode. The app adds `set-clipboard on` for its own client only if the user allows it. |
+| tmux older than 3.2 | Plain tmux in a PTY, with the same `attach-session` and `new-session` commands and the same session chooser. Sessions persist. Selection covers the visible screen; older text needs tmux copy mode. The app adds `set-clipboard on` for its own client only if the user allows it. |
 | No tmux | A normal login shell in a PTY. The app shows a persistent notice that the session will end when the connection drops. Local scrollback and selection work fully. On reconnect the user gets a new shell. |
 
 The user can also force plain mode or no tmux per host.
+
+#### Choosing a session
+
+The project owner's requirement: when the user opens a host, the app shows
+the tmux sessions that exist there to connect to, or offers to create a new
+one, which the user either names or lets the app name.
+
+| Topic | Design | Label |
+|---|---|---|
+| Listing | The probe ends with `tmux list-sessions -F` and a format of tab-separated fields: session name, number of windows, number of attached clients, creation time and last activity. With no tmux server running the command fails and the list is empty. Sessions not created by OwnTerm are listed like any other. | `list-sessions -F` exists in every tmux the plan supports; the exact fields are an **assumption** until M2's test |
+| The chooser | A sheet over the connecting screen. One row per session: name, windows, "attached elsewhere" if a client is attached, and last activity, most recent first. Below them, "New session". With no sessions the sheet shows only the new-session form. | design |
+| New session | A name field that already holds a generated name. The user keeps it with one tap or types another. | design |
+| Generated names | Two short words from a list built into the app, such as `amber-fox`: lower-case letters and a hyphen, so they need no quoting and read well in the "Continue" list on another device. A name already in the session list is drawn again. | **assumption**: the style is the project owner's to confirm |
+| Typed names | tmux turns `.` and `:` in a session name into `_`, so the app does not accept them. A name must not be empty and must not equal an existing one. | tmux behaviour is an **assumption** from its manual, to be tested in M2 |
+| Creating and attaching | Creating uses `new-session -s <name>` without `-A`, so a name that turns out to exist is an error the user sees, never a silent attach to a session they did not pick. Attaching uses `attach-session -t =<name>`; the `=` makes tmux match the name exactly and not by prefix. | **assumption** (M2); `=` needs tmux 2.1 or later |
+| Names from the server | A session name is text from the server. The app shows it with control characters removed, and always passes it back as one shell-quoted argument. | design (threat T5 applies: the server is not trusted with the app's UI) |
+| When the chooser appears | Only when the user opens a host from the host list. Automatic reconnects, the return from the background, "Continue" and Handoff already name their session and never show it. | design; keeps goal 2, reconnecting with no prompt |
+| Default session | A host may name a default session. Opening that host attaches to it at once, creating it if it is missing, with no chooser; the chooser stays reachable from the session's menu. Without a default the chooser appears. | **assumption**: offered so that a host with one long-lived session still opens in one tap; the project owner may drop it |
+| Not in v1 | Renaming and killing sessions from the chooser. | scope |
 
 Risks:
 
@@ -468,7 +490,8 @@ still works with paste and with the app's own Keychain.
 iCloud sync is in v1, as the project owner decided: a session started on
 iPhone must be resumable on iPad. That needs four things on the second
 device: the host record, a way to authenticate, the host's known key, and
-the tmux session name. The session itself already lives on the server.
+the tmux session name. The session itself already lives on the server. A
+host can have several sessions, each with its own record.
 
 #### Where each kind of data lives
 
@@ -921,8 +944,11 @@ stateDiagram-v2
     Authenticating --> ProbingServer: success
     Authenticating --> Idle: user cancels or methods exhausted
 
-    ProbingServer --> Attaching: tmux found
+    ProbingServer --> Attaching: tmux found, session already named
+    ProbingServer --> ChoosingSession: tmux found, user opened the host
     ProbingServer --> Attached: no tmux, plain shell
+    ChoosingSession --> Attaching: user picks or creates a session
+    ChoosingSession --> Idle: user cancels
     Attaching --> Attached: pane synchronised
     Attaching --> SessionLost: reattach and session is gone
 
@@ -938,7 +964,7 @@ stateDiagram-v2
     Backoff --> PreparingTransport: delay elapsed, or user retries
     WaitingForNetwork --> PreparingTransport: network path available
 
-    SessionLost --> Attaching: user starts a new session
+    SessionLost --> ChoosingSession: user wants another session
     SessionLost --> Idle: user closes
     Ended --> [*]
 ```
@@ -953,7 +979,8 @@ How each required situation is handled:
 | Dead socket | A read or write error, or a failed ping, moves to `PreparingTransport`. Retries use backoff: immediately, 1 s, 2 s, 5 s, then every 10 s while the session is on screen. |
 | Expired Tailscale login | The transport reports `needsLogin`. The machine enters `TailnetLogin`, the app presents the sign-in sheet, and on completion the connection continues to the same host. Key expiry within 14 days shows a warning in the host list beforehand. |
 | Changed host key | `HostKeyChanged` is terminal for the attempt. The app shows both fingerprints and does not offer "connect anyway". The only way forward is for the user to remove the stored key in the host's settings, then connect again and accept the new key as a first-time key. Automatic reconnects never accept or replace a key. |
-| Missing tmux session | On a reattach the app first runs `tmux has-session`. If the session is gone (for example the server rebooted) it enters `SessionLost`: the old screen and scrollback remain readable and copyable, and the user chooses to start a new session or close. The app does not silently create a fresh session in place of a lost one. On a first connection, `new-session -A` creates it. |
+| Choosing a session | `ChoosingSession` holds the authenticated connection open while the chooser of section 4.4 is shown. If the app stays in the background past the grace period, or the connection drops, the machine closes the connection and returns to `Idle`: nothing is attached yet, so there is nothing to resume. Creating a session whose name was taken in the meantime shows tmux's error and keeps the chooser open with a fresh list. |
+| Missing tmux session | On a reattach the app first runs `tmux has-session`. If the session is gone (for example the server rebooted) it enters `SessionLost`: the old screen and scrollback remain readable and copyable, and the user chooses to pick or create another session, through the chooser, or to close. The app does not silently create a fresh session in place of a lost one. The one exception is a host's default session, which the user asked to have created when missing. |
 | tmux not installed | `ProbingServer` goes straight to `Attached` with a plain shell and the notice from section 4.4. On reconnect the user gets a new shell and a visible marker in the scrollback. |
 | Resume from another device | Not a separate path. Tapping a session under "Continue", or accepting a Handoff, opens the host with that tmux session name and runs the same machine from `Idle`. If the session no longer exists on the server the result is `SessionLost` with nothing to show, and the stale record is removed. |
 | Session attached on two devices | Allowed. tmux serves both clients. The app takes no lock and shows no warning in v1; the window follows the size of the client used most recently (**assumption** about tmux's default `window-size`). |
@@ -1189,6 +1216,11 @@ Scenarios automated against these images:
 7. Copy path: program emits OSC 52; expect a clipboard write request with the
    right text. Paste path: bracketed and unbracketed targets.
 8. Jump host: connect to `sshd-inner`; expect two host key checks.
+9. Session chooser: with no tmux server, expect an empty list; create a
+   session with a generated name and one with a typed name; create a third
+   outside the app with a name containing a space; expect all three listed
+   with their window counts; attach to the third; expect an error, not an
+   attach, on creating a name that exists.
 
 The tmux spike in Appendix A is the seed for scenario 3.
 
@@ -1244,11 +1276,11 @@ add them. Xcode Cloud builds the TestFlight archives ([RELEASING.md](RELEASING.m
 
 | Area | v1 includes |
 |---|---|
-| Hosts | Add, edit, delete, reorder. Per host: name, address, port, user, transport (direct or tailnet), key or password, one optional jump host, tmux session name, tmux mode override |
+| Hosts | Add, edit, delete, reorder. Per host: name, address, port, user, transport (direct or tailnet), key or password, one optional jump host, optional default tmux session, tmux mode override |
 | Connection | Direct TCP and tailnet. Automatic reconnect and reattach as in section 7 |
 | Authentication | Public key (Secure Enclave P-256, Ed25519, imported RSA and ECDSA), password, keyboard-interactive, Tailscale SSH including check mode |
 | Host keys | Trust on first use with prompt, hard block on change, per-host forget |
-| tmux | Control mode with windows as tabs, one pane visible at a time with a pane switcher, history sync on attach, flow control. Plain-mode and no-tmux fallbacks |
+| tmux | Session chooser on opening a host: attach to an existing session, or create one with a typed or generated name. Control mode with windows as tabs, one pane visible at a time with a pane switcher, history sync on attach, flow control. Plain-mode and no-tmux fallbacks |
 | Terminal | xterm-256color and true colour, scrollback, resize, font size, a small set of themes, light and dark. The default theme uses the Monokai Pro palette, as the project owner chose; the app icon and accent colours follow it |
 | Copy and paste | Touch and pointer selection across scrollback, wrapped-line joining, bracketed paste, paste confirmation, OSC 52 write |
 | Keyboard | Accessory bar (Esc, Ctrl, Tab, arrows, paste), hardware keyboard with the shortcuts in section 8 |
@@ -1276,6 +1308,7 @@ add them. Xcode Cloud builds the TestFlight archives ([RELEASING.md](RELEASING.m
 | More than one jump host per connection | |
 | FIDO security-key (`sk-`) keys, OpenSSH certificates | The library supports both; no UI in v1 |
 | Native rendering of tmux split layouts | One pane at a time in v1 |
+| Renaming and killing tmux sessions from the app | The chooser lists, attaches and creates |
 | Multiple tailnets, exit nodes, subnet-router settings, Taildrop, Funnel | Subnet routes advertised to the node may work but are untested |
 | Headscale and other custom control servers | Hidden setting at most; unsupported |
 | Background connections, notifications on output, Live Activities | Excluded by constraint C2 |
@@ -1336,13 +1369,14 @@ foreground and measure the delay.
 
 Accepted when:
 
-- Integration scenarios 3, 6 and 7 in section 10 pass in CI.
+- Integration scenarios 3, 6, 7 and 9 in section 10 pass in CI.
 - Spike S2's device steps pass: selection from the screen into scrollback,
   copy, and byte-exact paste.
 - vim, htop and a shell with a long wrapped command line survive detach and
   reattach with the correct screen and modes.
-- The assumptions in section 4.4 and section 8 about `tmux -C new-session
-  -A`, `send-keys -H` and `paste-buffer -p` are each replaced by a test.
+- The assumptions in section 4.4 and section 8 about `tmux -C new-session`
+  and `attach-session`, the session list and session names, `send-keys -H`
+  and `paste-buffer -p` are each replaced by a test.
 - Plain-mode and no-tmux fallbacks are selected automatically against the
   matching containers.
 
@@ -1403,7 +1437,7 @@ new design work. If `CKSyncEngine` is the problem: use the
 
 ### M6. App
 
-Host list and editor, settings, sync status, Tailscale screen, key
+Host list and editor, session chooser, settings, sync status, Tailscale screen, key
 management, iPad layouts, accessory bar, hardware shortcuts, themes, app lock, licence
 notices, VoiceOver labels.
 
