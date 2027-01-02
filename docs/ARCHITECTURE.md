@@ -1476,8 +1476,9 @@ State on 2 January 2027:
 - S1 is closed: its fail case occurred in no run. After 1 hour 17 minutes
   suspended and a change from Wi-Fi to cellular the node recovered without
   a restart in 1.9 seconds. One long suspend ended with the app's process
-  gone, which section 7 now handles as a return path of its own. The time
-  a cold start takes on a device is still to record (Appendix A).
+  gone, which section 7 now handles as a return path of its own. A cold
+  start on cellular took 3.2 seconds to `Running` and 5.2 seconds to a
+  dial through the tailnet (Appendix A).
 - The SSH client is built: the bridge connects, asks the app about the host
   key and the credentials, and runs shells and commands; `BridgeKit`
   implements the protocols of section 6 on it. Tested against `sshd` in
@@ -1489,7 +1490,7 @@ State on 2 January 2027:
   password. The probe finds tmux 3.8a from Homebrew and lists its sessions.
   On build 7 the shell shows a command once, quotes and hyphens arrive as
   typed (`echo "a b" -- 'c'` prints `a b -- c`), and Esc leaves `vi`.
-  Not yet run there: a direct connection and the control-mode test.
+  Not yet run there: a direct connection.
 - Throughput from a container's `sshd` to Swift: about 600 MB/s on a Mac
   and 133 MB/s in the iOS simulator (debug build). On the iPhone, through
   the tailnet: 10.8 MB/s (50 MB in 4.62 s), just above the criterion. The
@@ -1520,7 +1521,7 @@ If it fails on selection quality: fix in a SwiftTerm fork or subclass first;
 switch to libghostty-vt only if that is not enough. If it fails on control
 mode: ship plain mode only (section 4.4 fallback).
 
-State on 1 January 2027:
+State on 2 January 2027:
 
 - The control-mode client is built in `TmuxKit`: the parser, the client
   that matches replies to commands, the probe with the session list, the
@@ -1531,8 +1532,13 @@ State on 1 January 2027:
   (`-CC`), not on plain pipes (section 4.4, step 2). One fault of tmux 3.4
   was found and is guarded against (section 4.4, step 5).
 - The app's "M1: SSH session" screen can run control mode once on a server
-  ("Test tmux control mode"). Run in the simulator; not yet on a device,
-  and not yet against tmux on macOS or any version but 3.4.
+  ("Test tmux control mode"). Run in the simulator against tmux 3.4, and
+  on an iPhone (build 7) through the tailnet, on cellular, against tmux
+  3.8a from Homebrew on a Mac: the session was created after 1.4 seconds,
+  the typed command's output arrived, the capture showed it, and the
+  client ended with tmux's `%exit`, 3.9 seconds in all. So the protocol
+  holds on the newest tmux and on macOS. Not yet run against tmux 3.2, the
+  oldest the app supports.
 - Not started: the terminal view (SwiftTerm), the attach sequence of
   section 4.4 step 3 for vim and htop, the session chooser's screen, and
   the fallbacks.
@@ -1549,9 +1555,12 @@ Accepted when:
   input, for a tailnet host and a public host, 10 times out of 10.
 - On a device: after the app's process was ended in the background (closed
   in the app switcher, and once by iOS itself), opening the app shows the
-  same tmux session with no user input. The time is recorded; the target
-  is 5 seconds for a public host and is set for a tailnet host once S1's
-  cold-start time is known, since the node has to start first.
+  same tmux session with no user input, within 5 seconds for a public
+  host and within 10 seconds for a tailnet host. The node has to start
+  first: S1 measured 5.2 seconds from a cold start to a dial through the
+  tailnet on cellular, before SSH and the attach. The app starts the node
+  as early in its launch as it can, and not when the session's screen
+  appears.
 - With the Tailscale key expired (forced in the admin console), the app
   shows the sign-in sheet and then continues to the host.
 
@@ -1642,7 +1651,8 @@ Questions the plan cannot answer without a device or an outside party:
    need a restart? How long does each take? Answered by S1: after 1 hour
    17 minutes and a change of network it resumed without a restart, once
    the app named the current interface, in 1.9 seconds; a restart takes
-   about 3 seconds to reach `Running`. A cold start is still to time.
+   about 3 seconds to reach `Running`. A cold start takes 3.2 seconds to
+   `Running` and 5.2 seconds to a dial, on cellular.
 2. How much memory and download size does the bridge add? (M1)
 3. Does the Passwords app accept a bare host name, a MagicDNS short name and
    an IP address as an entry's website, and how many taps does a fill take?
@@ -1680,7 +1690,7 @@ apply if milestones M1, M2 or M5 disprove a choice.
 
 ## Appendix A: Spikes
 
-### S1. Embedded Tailscale node on a physical device: run, cold-start time open
+### S1. Embedded Tailscale node on a physical device: run
 
 The spike is built: the bridge holds a `tsnet` node and a banner reader, and
 the app has a screen that drives them and logs what the steps below ask for.
@@ -1758,12 +1768,19 @@ First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1):
   a failed dial; it took 4.9 seconds in the first long run.
 - The spike's fail case, a node that cannot recover or that needs a new
   sign-in, did not occur in any run. S1 is closed.
-- Still to record: how long a cold start takes on a device. From build
-  0.1.0 (7) the screen measures it: when it opens in a new process and the
-  node was running before, it says how the last process ended (and whether
-  the build changed), starts the node from its stored state and dials. The
-  line starts with `RESULT cold start`. Rehearsed in the simulator only,
-  where the node cannot sign in.
+- Cold start, the same day, with build 0.1.0 (7) on cellular: the app was
+  closed in the app switcher with the node running and opened again. The
+  screen started the node from its stored state: `Running` with no new
+  sign-in 3.2 seconds after the screen opened, and the dial through the
+  tailnet succeeded at 5.2 seconds. App memory was 38 MB. The screen
+  measures this whenever it opens in a new process and the node was
+  running before; it also says how the last process ended and whether the
+  build changed.
+- So a return to a process that is gone costs a tailnet host about
+  3 seconds more than a return to a suspended one (1.9 seconds to the dial
+  in the run above), all of it the node's start. It is over the 5 seconds
+  of the suspend criterion before SSH has begun, which is why M3 gives
+  this return its own target.
 
 What has been checked without a device, with tsnet 1.106.8:
 
