@@ -26,6 +26,11 @@ final class TailnetSpikeModel {
     private let webAuth = WebAuthPresenter()
     private var backgroundedAt: Date?
     private var loggedState = ""
+    /// Counts the app's moves to the background and back. A recovery that finds it has
+    /// moved on since it began stops: see `becameActive`.
+    private var lifecycle = 0
+    /// The recovery that set `busy`, if one is under way.
+    private var recovering: Int?
 
     /// The system's view of the network. tsnet does not watch it on iOS; the app passes
     /// each change on (docs/ARCHITECTURE.md, section 4.3).
@@ -186,6 +191,8 @@ final class TailnetSpikeModel {
     // MARK: - Suspend and resume
 
     func enteredBackground() {
+        // Whatever recovery is under way belongs to the foreground period that just ended.
+        lifecycle += 1
         backgroundedAt = .now
         append("app entered the background; node \(status.state)")
     }
@@ -193,64 +200,90 @@ final class TailnetSpikeModel {
     /// The recovery procedure of section 4.3: tell the node of the network as it is now,
     /// dial, and restart the node only if that dial fails. The log lines starting with
     /// RESULT answer S1's suspend question.
+    ///
+    /// iOS can make the app active for a moment while the phone is being locked and
+    /// suspend it in the middle of this procedure. The rest then runs an hour later, next
+    /// to the recovery of the real return. So each run checks after every wait that no
+    /// later background or foreground event has replaced it, and stops if one has.
     func becameActive(host: String, viaTailnet: Bool, redial: Bool) async {
         guard let backgroundedAt else { return }
         self.backgroundedAt = nil
-        let away = Date.now.timeIntervalSince(backgroundedAt)
+        lifecycle += 1
+        let run = lifecycle
+        let away = Self.format(Date.now.timeIntervalSince(backgroundedAt))
         let clock = ContinuousClock()
         let foregrounded = clock.now
         func elapsed() -> String { "\((clock.now - foregrounded).formatted(.units(allowed: [.milliseconds], width: .narrow))) after foreground" }
+        func replaced(before step: String) -> Bool {
+            guard run != lifecycle else { return false }
+            append("recovery after \(away) away abandoned before \(step), \(elapsed()): the app left the foreground meanwhile")
+            return true
+        }
 
-        append("app became active after \(Self.format(away)) away")
+        append("app became active after \(away) away; node \(status.state)")
         let address = host.trimmingCharacters(in: .whitespaces)
         guard redial, !address.isEmpty else { return }
+        recovering = run
         busy = true
-        defer { busy = false }
+        defer {
+            // A later run may have taken over; then `busy` is its to clear.
+            if recovering == run {
+                recovering = nil
+                busy = false
+            }
+        }
 
         // Also when the dial is direct: the node has to recover either way.
         let network = NetworkPath(pathMonitor.currentPath)
         if network != reportedNetwork {
             append("network changed while away: \(reportedNetwork.map(String.init(describing:)) ?? "unknown") to \(network)")
         }
-        if await reportNetwork(network, because: "app became active") {
+        let told = await reportNetwork(network, because: "app became active")
+        if replaced(before: "the dial") { return }
+        if told {
             append("node recovery asked for, \(elapsed())")
         }
         var result = await TailnetSpike.sshBanner(address: address, viaTailnet: viaTailnet, timeout: Self.foregroundDialTimeout)
+        if replaced(before: "the dial's result was read") { return }
         lastBanner = result
         if result.succeeded {
-            append("RESULT after \(Self.format(away)) away: dial \(route(viaTailnet)) succeeded\(viaTailnet ? " without a node restart" : ""), \(elapsed())")
+            append("RESULT after \(away) away: dial \(route(viaTailnet)) succeeded\(viaTailnet ? " without a node restart" : ""), \(elapsed())")
             return
         }
         append("dial \(route(viaTailnet)) failed, \(elapsed()): \(result.error ?? "unknown error")")
         guard viaTailnet else {
-            append("RESULT after \(Self.format(away)) away: direct dial failed")
+            append("RESULT after \(away) away: direct dial failed")
             return
         }
 
+        // Stop and start are not split by a check: a run that stopped the node starts it.
         append("restarting the node")
         do {
             try await TailnetSpike.stop()
             try await TailnetSpike.start(stateDirectory: try Self.stateDirectory(), hostname: Self.hostname)
         } catch {
-            append("RESULT after \(Self.format(away)) away: node restart failed: \(error)")
+            append("RESULT after \(away) away: node restart failed: \(error)")
             return
         }
+        if replaced(before: "the restarted node was running") { return }
         let deadline = clock.now + Self.restartDeadline
         await refresh()
         while !status.isRunning, clock.now < deadline {
             try? await Task.sleep(for: .milliseconds(200))
             await refresh()
+            if replaced(before: "the restarted node was running") { return }
         }
         guard status.isRunning else {
-            append("RESULT after \(Self.format(away)) away: node is \(status.state) after restart, \(elapsed()); a new sign-in may be needed")
+            append("RESULT after \(away) away: node is \(status.state) after restart, \(elapsed()); a new sign-in may be needed")
             return
         }
         result = await TailnetSpike.sshBanner(address: address, viaTailnet: true, timeout: Self.foregroundDialTimeout)
+        if replaced(before: "the second dial's result was read") { return }
         lastBanner = result
         if result.succeeded {
-            append("RESULT after \(Self.format(away)) away: dial succeeded only after a node restart, \(elapsed())")
+            append("RESULT after \(away) away: dial succeeded only after a node restart, \(elapsed())")
         } else {
-            append("RESULT after \(Self.format(away)) away: dial failed even after a node restart: \(result.error ?? "unknown error")")
+            append("RESULT after \(away) away: dial failed even after a node restart: \(result.error ?? "unknown error")")
         }
     }
 

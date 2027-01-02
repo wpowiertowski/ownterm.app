@@ -975,6 +975,7 @@ How each required situation is handled:
 |---|---|
 | Background | After a grace period of about 3 seconds in the background, the app takes a background task assertion, detaches the tmux client cleanly, closes the SSH connection, and ends the assertion. A clean detach avoids leaving a stale client on the server. A quick app switch inside the grace period changes nothing. The terminal view keeps its contents for display. |
 | Foreground | From `Suspended`: reconnect immediately, with no prompt. The last screen stays visible and dimmed until the pane is synchronised. From `Attached` (the grace period did not elapse, or the detach did not finish): the transport is refreshed and the session is pinged with a 2 second timeout. |
+| Overlapping events | iOS can make the app active for a moment while the device is being locked and suspend it again before a reconnect finishes; the unfinished work then continues when the app next runs, possibly an hour later. Spike S1 met this: a stale recovery restarted the node under a newer one. So every background and foreground event gets a new sequence number, each step of a transition checks after every wait that its number is still the current one, and a step that finds it is not stops without touching the transport. |
 | Network change | `NWPathMonitor` reports the change. The transport is refreshed (the tailnet node rebinds). The session is pinged. If the ping fails the machine reconnects. With no path at all it waits in `WaitingForNetwork` without consuming retries. |
 | Dead socket | A read or write error, or a failed ping, moves to `PreparingTransport`. Retries use backoff: immediately, 1 s, 2 s, 5 s, then every 10 s while the session is on screen. |
 | Expired Tailscale login | The transport reports `needsLogin`. The machine enters `TailnetLogin`, the app presents the sign-in sheet, and on completion the connection continues to the same host. Key expiry within 14 days shows a warning in the host list beforehand. |
@@ -1554,7 +1555,23 @@ First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1):
   the node of `pdp_ip0`, the node's default interface went from `en0` to
   `pdp_ip0` in 18 ms, and the dial succeeded without a node restart
   1.45 seconds after the app became active. The criterion is met.
-- Still to run: the 1-hour suspend.
+- Suspended for 1 hour 3 minutes (build 0.1.0 (2)), returning on cellular:
+  the dial succeeded 4.9 seconds after the app became active, after a node
+  restart that took about 3 seconds to reach `Running`, and with no new
+  sign-in. So the spike's fail case did not occur after an hour.
+- That run does **not** show whether the restart was needed. The log has
+  two `RESULT` lines written in the same second, one for "0s away" and one
+  for "1h 3m away", and the second run's dial failed after 24 ms with
+  "tailnet node is not started". Read from the visible lines (the earlier
+  ones were not captured): as the phone was locked, iOS made the app active
+  again for a moment, the spike began a recovery, and iOS suspended the app
+  in the middle of it. An hour later that stale recovery carried on, found
+  its old dial had failed and stopped the node, just as the recovery for
+  the real return was dialling.
+- Fixed in build 0.1.0 (3): a move to the background, or a newer return to
+  the foreground, makes a recovery that is under way stop at its next step,
+  before it can restart the node. The same rule is now in section 6.
+- Still to run: the 1-hour suspend again, with build 0.1.0 (3).
 
 What has been checked without a device, with tsnet 1.106.8:
 
