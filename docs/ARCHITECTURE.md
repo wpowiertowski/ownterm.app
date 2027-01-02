@@ -363,15 +363,34 @@ because the app never receives the scrollback.
 
 How it works:
 
-1. After authentication the app runs a probe on an exec channel:
-   `command -v tmux && tmux -V`, followed by the session list described
-   under "Choosing a session" below.
-2. tmux 3.2 or later: the app starts tmux in control mode on an exec channel
-   without a PTY: `tmux -C attach-session -t =<name>` for an existing
-   session, `tmux -C new-session -s <name>` for a new one. Control mode over
-   plain pipes is **tested**; these two forms in control mode over SSH are
-   an **assumption** and the first thing M2 checks. `-CC` with a PTY is the
-   alternative.
+1. After authentication the app runs a probe on an exec channel
+   (`TmuxProbe` in `TmuxKit`). It prints the path of tmux, `tmux -V`, and the
+   session list described under "Choosing a session" below. A command run
+   over SSH gets a short search path that on a Mac leaves out Homebrew and
+   MacPorts, so the probe also looks in `/opt/homebrew/bin`,
+   `/usr/local/bin` and `/opt/local/bin`, and the app starts tmux by the
+   full path the probe printed. **tested** against the containers; the
+   missing folder on a Mac was seen on the development Mac.
+2. tmux 3.2 or later: the app starts tmux in control mode on a channel
+   **with a PTY**: `tmux -u -CC attach-session` for an existing session,
+   `tmux -u -CC new-session -s <name>` for a new one. **tested** over SSH
+   against tmux 3.4.
+
+   The PTY is what removes the tmux client when the connection is lost: the
+   kernel hangs the client up. The first design ran `tmux -C` on plain
+   pipes. There, a client whose connection ended while a pane was writing
+   stayed behind as a process, and a tmux server with such a client could
+   not exit: once the last session closed it refused every new session with
+   "server exited unexpectedly" until the process was killed by hand.
+   **tested** both ways; `aLostConnectionLeavesNoClientBehind` keeps it so.
+
+   What the PTY changes: the stream starts with `ESC P 1000p`, lines end
+   with CR LF, and `ESC \` follows `%exit`; the parser reads both forms.
+   tmux refuses a terminal type the server does not know, so the app asks
+   for `dumb`. The client sends nothing until tmux has answered the command
+   that started it, because until then the terminal echoes. A command line
+   of 20 kB arrives whole through a PTY on Linux and on macOS (**tested**
+   on the development Mac); pasted text is still sent in pieces.
 3. On attach, for the pane being shown, the app sends `capture-pane -p -e -J`
    with a history limit, then queries cursor position and screen modes, and
    only then starts applying `%output`. tmux orders replies and notifications
@@ -382,7 +401,36 @@ How it works:
 4. Keystrokes are sent with `send-keys`. The app reports its size with
    `refresh-client -C`.
 5. Flow control uses `pause-after`. After a `%pause` the app resumes the pane
-   and re-synchronises it as in step 3.
+   and re-synchronises it as in step 3, because tmux does not send later
+   what a pane wrote while it was paused. tmux reports a resume the client
+   asked for inside that command's reply, not as a notification.
+   **tested**: a reader held for three seconds under `yes` gets `%pause`,
+   and output flows again after the resume.
+
+   Two things about flow control were learnt from tmux 3.4 and are
+   **tested**:
+
+   - A pause is not certain. When nothing is queued for the client at the
+     moment it stalls, tmux holds the program back instead, and output
+     simply continues when the client reads again.
+   - tmux 3.4 can stop writing to a client for good. If it pauses a pane
+     while other notifications (a renamed window, a session created by
+     another client) are queued behind that pane's output, it queues
+     `%pause` as well and never sends anything again, not even replies.
+     The client therefore watches for silence: when tmux owes an answer
+     and sends nothing for 15 seconds, the client ends as unresponsive and
+     the session layer attaches again, which gives a working client and
+     the same re-synchronisation a pause needs. Without `pause-after` this
+     cannot happen, but then tmux keeps all output for a slow control
+     client in memory once any other client is attached, and drops the
+     control client after five minutes. The plan keeps `pause-after`.
+
+The control-mode client is `TmuxControlClient` in `TmuxKit`. Replies find
+their commands by order, so it sends one command per line and never a line
+tmux would not answer (an empty line detaches; a comment gets no reply).
+Everything else goes to one handler, in order, and the client does not read
+on until the handler returns: that is what carries backpressure from the
+terminal to tmux's flow control.
 
 v1 keeps control mode small: tmux windows appear as native tabs, and one
 pane is shown at a time with a pane switcher. Drawing split layouts natively
@@ -405,12 +453,12 @@ one, which the user either names or lets the app name.
 
 | Topic | Design | Label |
 |---|---|---|
-| Listing | The probe ends with `tmux list-sessions -F` and a format of tab-separated fields: session name, number of windows, number of attached clients, creation time and last activity. With no tmux server running the command fails and the list is empty. Sessions not created by OwnTerm are listed like any other. | `list-sessions -F` exists in every tmux the plan supports; the exact fields are an **assumption** until M2's test |
+| Listing | The probe ends with `tmux -u list-sessions -F` and a format of fields separated by colons: session id, number of windows, number of attached clients, creation time, last activity, and the name last. A tab cannot separate them: tmux prints it as `_`. tmux never leaves a colon in a name, and with the name last even that is not relied on. `-u` is needed for names that are not ASCII. With no tmux server running the command fails and the list is empty. Sessions not created by OwnTerm are listed like any other. | **tested** against tmux 3.4 |
 | The chooser | A sheet over the connecting screen. One row per session: name, windows, "attached elsewhere" if a client is attached, and last activity, most recent first. Below them, "New session". With no sessions the sheet shows only the new-session form. | design |
 | New session | A name field that already holds a generated name. The user keeps it with one tap or types another. | design |
 | Generated names | Two short words from a list built into the app, such as `amber-fox`: lower-case letters and a hyphen, so they need no quoting and read well in the "Continue" list on another device. A name already in the session list is drawn again. | **assumption**: the style is the project owner's to confirm |
-| Typed names | tmux turns `.` and `:` in a session name into `_`, so the app does not accept them. A name must not be empty and must not equal an existing one. | tmux behaviour is an **assumption** from its manual, to be tested in M2 |
-| Creating and attaching | Creating uses `new-session -s <name>` without `-A`, so a name that turns out to exist is an error the user sees, never a silent attach to a session they did not pick. Attaching uses `attach-session -t =<name>`; the `=` makes tmux match the name exactly and not by prefix. | **assumption** (M2); `=` needs tmux 2.1 or later |
+| Typed names | tmux changes five characters in a new session's name, so the app does not accept them: `.` and `:` become `_`, `#` starts a format, a backslash is doubled, and a `$` before a letter gets two backslashes. A name must start with a letter or a digit, must not be empty or longer than 64 characters, and must not equal an existing one. Spaces, quotes and letters of any script are kept as typed. | **tested** against tmux 3.4 (`SessionName`, `probesBothServers`) |
+| Creating and attaching | Creating uses `new-session -s <name>` without `-A`, so a name that turns out to exist is an error the user sees ("duplicate session"), never a silent attach to a session they did not pick. From the chooser the app attaches by the session id the probe has just listed (`attach-session -t '$3'`), which finds the session whatever its name holds. A reconnect knows the name and not the id, and uses `attach-session -t =<name>`; the `=` makes tmux match the name exactly and not by prefix. | **tested**. Limit: `=<name>` does not find a session made outside the app whose name holds a `$` before a letter, because tmux lists such a name in a form it does not match. A reconnect to such a session ends at the chooser. `=` needs tmux 2.1 or later |
 | Names from the server | A session name is text from the server. The app shows it with control characters removed, and always passes it back as one shell-quoted argument. | design (threat T5 applies: the server is not trusted with the app's UI) |
 | When the chooser appears | Only when the user opens a host from the host list. Automatic reconnects, the return from the background, "Continue" and Handoff already name their session and never show it. | design; keeps goal 2, reconnecting with no prompt |
 | Default session | A host may name a default session. Opening that host attaches to it at once, creating it if it is missing, with no chooser; the chooser stays reachable from the session's menu. Without a default the chooser appears. | **assumption**: offered so that a host with one long-lived session still opens in one tap; the project owner may drop it |
@@ -1056,9 +1104,10 @@ M3.
    cursor keys, Kitty keyboard protocol if requested) and hands bytes to its
    delegate.
 4. `SessionCore` passes the bytes to the current `TerminalBackend`.
-   - Control mode: the bytes become a `send-keys` command for the pane, hex
-     encoded, on the control channel. The `-H` hex form of `send-keys` is an
-     **assumption** to confirm in M2.
+   - Control mode: the bytes become `send-keys -H` commands for the pane,
+     hex encoded, on the control channel, 512 bytes to a command. **tested**
+     against tmux 3.4: quotes, `$` and bytes that are not ASCII arrive as
+     typed.
    - PTY: the bytes are written to the SSH channel unchanged.
 5. `BridgeKit` calls the Go bridge, which writes to the SSH channel. The SSH
    connection runs over TCP, either from the device's network stack or from
@@ -1101,9 +1150,15 @@ M3.
    is not active in the target, the app shows a preview and asks for
    confirmation.
 3. `TerminalBackend.paste` delivers it.
-   - Control mode: the text is loaded into a tmux buffer and pasted with
-     `paste-buffer -p`, so tmux adds bracketed-paste markers only if the
-     program in the pane asked for them (**assumption**, M2).
+   - Control mode: the text is loaded into a tmux buffer with `set-buffer`,
+     in pieces, and pasted with `paste-buffer -p -r -d`. tmux adds
+     bracketed-paste markers only if the program in the pane asked for
+     them, and `-r` keeps line breaks as they are. A control-mode line
+     cannot hold a line break, so control characters travel as octal
+     escapes in a double-quoted argument. **tested** against tmux 3.4: a
+     text with line breaks, a tab, quotes, `$`, a backslash and letters that
+     are not ASCII reaches `cat` byte for byte, and every ASCII character
+     from 1 to 127 survives the quoting.
    - PTY: the engine wraps the text in bracketed-paste markers if the mode is
      set, with any embedded end marker removed.
 
@@ -1454,6 +1509,23 @@ If it fails on selection quality: fix in a SwiftTerm fork or subclass first;
 switch to libghostty-vt only if that is not enough. If it fails on control
 mode: ship plain mode only (section 4.4 fallback).
 
+State on 1 January 2027:
+
+- The control-mode client is built in `TmuxKit`: the parser, the client
+  that matches replies to commands, the probe with the session list, the
+  rules and the generator for session names, and the commands for size,
+  keys, paste, capture and flow control. Tested against tmux 3.4 in the
+  containers over real SSH channels, which replaced the assumptions of the
+  fourth criterion above. One assumption fell: tmux has to run on a PTY
+  (`-CC`), not on plain pipes (section 4.4, step 2). One fault of tmux 3.4
+  was found and is guarded against (section 4.4, step 5).
+- The app's "M1: SSH session" screen can run control mode once on a server
+  ("Test tmux control mode"). Run in the simulator; not yet on a device,
+  and not yet against tmux on macOS or any version but 3.4.
+- Not started: the terminal view (SwiftTerm), the attach sequence of
+  section 4.4 step 3 for vim and htop, the session chooser's screen, and
+  the fallbacks.
+
 ### M3. Connection state machine
 
 Accepted when:
@@ -1531,7 +1603,7 @@ approved by App Review.
 | # | Risk | Likelihood | Impact | Response |
 |---|---|---|---|---|
 | R1 | The embedded Tailscale node does not recover cleanly after iOS suspends the app, or uses too much memory | Medium | High: goals 1 and 3 together | M1 first. Fallback: restart the node on foreground; accept a slower reconnect. |
-| R2 | The tmux control-mode client is larger or more fragile than estimated (alternate screen restore, modes, flow control) | Medium | High: goal 2 | Pure Swift package tested against real tmux in CI from the start. Fallback: plain mode only. |
+| R2 | The tmux control-mode client is larger or more fragile than estimated (alternate screen restore, modes, flow control) | Medium | High: goal 2 | Pure Swift package tested against real tmux in CI from the start. Fallback: plain mode only. The protocol client is built and tested against tmux 3.4 only; what tmux 3.2 and 3.8 (Homebrew) do differently is not known yet, and the app's control-mode test screen is the first check on them. tmux 3.4 has a fault that silences a client under flow control (section 4.4, step 5); the client detects it and the session layer is to attach again. |
 | R3 | SwiftTerm's touch selection is not good enough and needs substantial rework | Medium | Medium to high: goal 2 | Budget for it in M2. Fallback: libghostty-vt with an own renderer. |
 | R4 | The custom Go bridge becomes a maintenance burden: tsnet has no API stability promise, and Go on iOS is a second toolchain | Medium | Medium | Keep the C API narrow, pin versions, upgrade deliberately, test on Linux in CI. |
 | R5 | App Review objects (embedded networking stack, encryption, use of the Tailscale name) | Low to medium | High | Precedent appears to exist (**assumption**). No background modes, no VPN entitlement. Ask Tailscale about naming before submission. |

@@ -77,13 +77,18 @@ and with a password, and streams a PTY", and its throughput criterion.
    fingerprint. Compare it with the server's: `ssh-keygen -lf
    /etc/ssh/ssh_host_ed25519_key.pub`. Trust it. Nothing is remembered: it asks each time.
 4. **Shell.** Type `uname -a` and send it. Try Ctrl-C on `sleep 100`. The log line after
-   connecting says which tmux the server has and which sessions exist.
-5. **Throughput.** Tap Measure throughput. Note the `RESULT` line. Milestone M1 asks for
+   connecting says which tmux the server has, where it is, and which sessions exist.
+   On a Mac with tmux from Homebrew it should say `/opt/homebrew/bin/tmux`.
+5. **tmux control mode.** Tap Test tmux control mode. It makes a session named
+   `ownterm-test-…`, types one command into it, reads the output, captures the screen and
+   removes the session. Note the `RESULT control mode` line. Run it on each kind of
+   server you use (Linux, macOS): this is milestone M2's protocol on your tmux versions.
+6. **Throughput.** Tap Measure throughput. Note the `RESULT` line. Milestone M1 asks for
    10 MB/s or more; through the tailnet the network may be the limit, so repeat it over a
    direct connection on the same Wi-Fi if the server allows one.
-6. **Password.** Disconnect, switch Offer the key off, and connect again. The password
+7. **Password.** Disconnect, switch Offer the key off, and connect again. The password
    sheet appears; fill it from Passwords as in S3. This is S3's flow with a real login.
-7. **Directly.** Switch Through the tailnet off and connect to a host by its address on
+8. **Directly.** Switch Through the tailnet off and connect to a host by its address on
    your network. On the first connection iOS asks for local network access.
 
 Bring back: the log (Share), with the `RESULT` lines.

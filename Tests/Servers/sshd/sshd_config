@@ -8,3 +8,7 @@ AuthorizedKeysFile .ssh/authorized_keys
 PrintMotd no
 Subsystem sftp internal-sftp
 LogLevel VERBOSE
+# The tests connect many times at once. The default (10:30:100) starts to refuse
+# connections at random once ten are still logging in, which the client sees as
+# "handshake failed: EOF".
+MaxStartups 200:30:400

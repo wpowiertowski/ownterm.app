@@ -59,7 +59,8 @@ var targets: [Target] = [
 ]
 
 if bridgeLibraryDirectory != nil {
-    targets.append(.testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit"]))
+    // TmuxKit is here for the tests that run tmux's control mode over a real SSH channel.
+    targets.append(.testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit", "TmuxKit"]))
 }
 
 let package = Package(
