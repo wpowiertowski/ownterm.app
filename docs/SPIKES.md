@@ -114,6 +114,48 @@ Limits of this version:
 - Going to the background does nothing special, and the connection dies there. The
   connection state machine is milestone M3.
 
+## M2. Terminal
+
+What the screen does: once the M1 screen is connected, its first section, Terminal, lists
+the server's tmux sessions and offers a new one or a login shell. Each opens a real
+terminal over the whole screen. It covers milestone M2's criterion that vim, htop and a
+shell with a long wrapped line survive detach and reattach, on a device.
+
+1. **New session.** Connect as in M1. In Terminal, leave the name field empty and tap New
+   session: the terminal opens under the suggested name. Type a few commands. Then try a
+   name of your own: the field says why a name cannot be used.
+2. **Detach and attach.** Run `seq 1 200`, then type a long command without running it, so
+   that it wraps over two rows. Tap Detach. The session is in the list, with "not
+   attached". Tap it: the same screen is back, the wrapped line is one line, and the
+   numbers are above when you scroll up.
+3. **Full-screen programs.** Open `vi` on a file, detach and attach: vi is as it was, and
+   `:q` brings the shell's screen back. The same with `htop` or `top`. The bar above the
+   keyboard has Esc, Ctrl, Tab and the arrows.
+4. **A second client.** Attach to the same session from a Mac (`tmux attach -t <name>`).
+   Both follow what is typed in either. The list shows "attached elsewhere" for it.
+5. **Rotation.** Turn the phone: the terminal takes the new size, and `tput cols` shows it.
+6. **Paste.** Copy two lines of text in another app and tap the paste button: at a shell
+   prompt both lines wait at the prompt, and nothing runs until you press Return.
+7. **Copy from a program.** In a session, run
+   `printf '\033]52;c;%s\a' "$(printf hello | base64)"`. The screen says Copied, and
+   `hello` can be pasted in another app. tmux 3.2 and later needs no setting for it: in
+   control mode the program's own bytes reach the app (seen with tmux 3.4).
+8. **The session's end.** Type `exit` in the session's only shell: the screen says the
+   session ended, and Close brings the list back without it.
+9. **Login shell.** Tap Open a login shell. The bar at the top says it will not survive
+   the connection. `exit` ends it.
+
+Bring back: what differed from the steps, with a screenshot.
+
+Limits of this version:
+
+- The key bar is SwiftTerm's own; the app's comes later in M2.
+- A paste with line breaks is not confirmed first.
+- Selection by touch is SwiftTerm's, untested: S2's device steps are still to come.
+- Links in the terminal's text do nothing.
+- Nothing reconnects: when the connection drops the terminal says so, and the tmux session
+  waits on the server. Reconnecting is milestone M3.
+
 ## S3. Password AutoFill
 
 What the screen does: presents the password sheet of section 4.5, a read-only user and
