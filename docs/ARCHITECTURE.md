@@ -1640,11 +1640,20 @@ State on 2 January 2027:
   a new size, a marked paste, exit) and for tmux without control mode
   (its own screen, detach, attach again, the session's end). Not yet run
   on a device.
-- Not started: the app's own key bar (the terminal shows SwiftTerm's),
-  confirmation before a paste with line breaks, links, hardware-keyboard
-  shortcuts, selection and copy (S2's device steps), and tests that pick
-  the fallbacks against the no-tmux and old-tmux containers. There is no
-  container with a tmux older than 3.2 yet.
+- The key bar above the keyboard is the app's own (`TerminalKeyBar`):
+  Escape, Control and Tab with the symbols of a Mac's keyboard, the four
+  arrows, which repeat while held, the system's paste control, `~ | / -`,
+  and a key that hides the keyboard. Control holds for the next key typed
+  and lights up meanwhile. The row scrolls sideways on a phone. The paste
+  control reads the clipboard without iOS asking, because the tap is the
+  permission. The view is kept at a whole number of rows: with part of a
+  row left over, SwiftTerm puts the last row under the keyboard. Seen in
+  the simulator: the bar, Control with a typed `c` ending `sleep`; the
+  paste key cannot be tapped there.
+- Not started: confirmation before a paste with line breaks, links,
+  hardware-keyboard shortcuts, selection and copy (S2's device steps),
+  and tests that pick the fallbacks against the no-tmux and old-tmux
+  containers. There is no container with a tmux older than 3.2 yet.
 
 ### M3. Connection state machine
 

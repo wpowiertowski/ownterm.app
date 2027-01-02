@@ -129,27 +129,31 @@ shell with a long wrapped line survive detach and reattach, on a device.
    attached". Tap it: the same screen is back, the wrapped line is one line, and the
    numbers are above when you scroll up.
 3. **Full-screen programs.** Open `vi` on a file, detach and attach: vi is as it was, and
-   `:q` brings the shell's screen back. The same with `htop` or `top`. The bar above the
-   keyboard has Esc, Ctrl, Tab and the arrows.
+   `:q` brings the shell's screen back. The same with `htop` or `top`.
 4. **A second client.** Attach to the same session from a Mac (`tmux attach -t <name>`).
    Both follow what is typed in either. The list shows "attached elsewhere" for it.
 5. **Rotation.** Turn the phone: the terminal takes the new size, and `tput cols` shows it.
-6. **Paste.** Copy two lines of text in another app and tap the paste button: at a shell
-   prompt both lines wait at the prompt, and nothing runs until you press Return.
-7. **Copy from a program.** In a session, run
+6. **Key bar.** The row above the keyboard starts with Escape (⎋), Control (⌃) and Tab
+   (⇥), then the arrows, paste, and `~ | / -`; swipe it sideways for the rest. Run
+   `sleep 100`, tap ⌃ (it turns yellow) and type `c`: the command ends and ⌃ goes back.
+   Hold an arrow at a prompt with text: it repeats. The last key hides the keyboard, and
+   a tap on the terminal brings it back.
+7. **Paste.** Copy two lines of text in another app and tap the paste key in the bar. iOS
+   must not ask for permission. At a shell prompt both lines wait at the prompt, and
+   nothing runs until you press Return. The button at the top right does the same.
+8. **Copy from a program.** In a session, run
    `printf '\033]52;c;%s\a' "$(printf hello | base64)"`. The screen says Copied, and
    `hello` can be pasted in another app. tmux 3.2 and later needs no setting for it: in
    control mode the program's own bytes reach the app (seen with tmux 3.4).
-8. **The session's end.** Type `exit` in the session's only shell: the screen says the
+9. **The session's end.** Type `exit` in the session's only shell: the screen says the
    session ended, and Close brings the list back without it.
-9. **Login shell.** Tap Open a login shell. The bar at the top says it will not survive
+10. **Login shell.** Tap Open a login shell. The bar at the top says it will not survive
    the connection. `exit` ends it.
 
 Bring back: what differed from the steps, with a screenshot.
 
 Limits of this version:
 
-- The key bar is SwiftTerm's own; the app's comes later in M2.
 - A paste with line breaks is not confirmed first.
 - Selection by touch is SwiftTerm's, untested: S2's device steps are still to come.
 - Links in the terminal's text do nothing.
