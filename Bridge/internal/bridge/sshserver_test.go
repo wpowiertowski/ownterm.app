@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -36,6 +38,17 @@ func startSSHServer(t *testing.T, config *ssh.ServerConfig) (string, ssh.PublicK
 	t.Helper()
 	hostKey := newSigner(t)
 	config.AddHostKey(hostKey)
+	// A second key of another kind, as most servers have. The client should
+	// still be shown the Ed25519 key.
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaSigner, err := ssh.NewSignerFromKey(ecdsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.AddHostKey(ecdsaSigner)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

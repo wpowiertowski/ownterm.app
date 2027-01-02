@@ -127,6 +127,27 @@ func TestSSHPasswordLogin(t *testing.T) {
 	}
 }
 
+func TestSSHHostKeyAlgorithms(t *testing.T) {
+	algorithms := defaultHostKeyAlgorithms()
+	if len(algorithms) < 6 || !strings.Contains(algorithms[0], "ed25519") {
+		t.Errorf("default host key algorithms: %v", algorithms)
+	}
+	for _, algorithm := range algorithms {
+		if algorithm == ssh.KeyAlgoRSA || algorithm == ssh.InsecureKeyAlgoDSA {
+			t.Errorf("%s is offered by default", algorithm)
+		}
+	}
+	// The test server has an Ed25519 and an ECDSA key. Asked for ECDSA
+	// only, it presents that one.
+	address, _ := passwordServer(t, "secret")
+	conn := StartSSH(DirectDial, SSHRequest{Address: address, User: "tester", HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256}})
+	defer conn.Close()
+	events := converse(t, conn, answers{passwords: []string{"secret"}})
+	if events[0].KeyType != ssh.KeyAlgoECDSA256 || last(events).Type != SSHEventConnected {
+		t.Errorf("events %+v", events)
+	}
+}
+
 func TestSSHFailures(t *testing.T) {
 	address, _ := passwordServer(t, "secret")
 	// A server is asked about keys only if it takes them.

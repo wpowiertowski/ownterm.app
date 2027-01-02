@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ type SSHRequest struct {
 	// HostKeyAlgorithms, when set, are the host key algorithms to accept, in
 	// order of preference. A client that already knows a host's key names
 	// that key's algorithms here, so that the server presents the same key.
+	// By default Ed25519 keys are preferred, then ECDSA, then RSA.
 	HostKeyAlgorithms []string `json:"hostKeyAlgorithms,omitempty"`
 }
 
@@ -246,10 +248,14 @@ func (c *SSHConn) run(ctx context.Context, dial DialFunc, request SSHRequest) {
 		return
 	}
 
+	hostKeyAlgorithms := request.HostKeyAlgorithms
+	if len(hostKeyAlgorithms) == 0 {
+		hostKeyAlgorithms = defaultHostKeyAlgorithms()
+	}
 	config := &ssh.ClientConfig{
 		User:              request.User,
 		ClientVersion:     clientVersion,
-		HostKeyAlgorithms: request.HostKeyAlgorithms,
+		HostKeyAlgorithms: hostKeyAlgorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			reply, err := c.ask(SSHEvent{
 				Type:        SSHEventHostKey,
@@ -433,6 +439,27 @@ func (c *SSHConn) establish(client *ssh.Client) bool {
 	}
 	c.client = client
 	return true
+}
+
+// defaultHostKeyAlgorithms is the library's list of secure host key
+// algorithms with Ed25519 first, then ECDSA, then RSA, which is the order
+// OpenSSH prefers. The library's own order starts with RSA. A server with
+// several keys then presents the one that the user will most likely be
+// shown by `ssh` on another machine, and the one with the shortest blob.
+func defaultHostKeyAlgorithms() []string {
+	rank := func(algorithm string) int {
+		switch {
+		case strings.Contains(algorithm, "ed25519"):
+			return 0
+		case strings.Contains(algorithm, "ecdsa"):
+			return 1
+		default:
+			return 2
+		}
+	}
+	algorithms := ssh.SupportedAlgorithms().HostKeys
+	sort.SliceStable(algorithms, func(i, j int) bool { return rank(algorithms[i]) < rank(algorithms[j]) })
+	return algorithms
 }
 
 // handshakeFailure names the reason for a handshake error that the bridge did
