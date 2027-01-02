@@ -1129,9 +1129,12 @@ themselves.
   ([App privacy details](https://developer.apple.com/app-store/app-privacy-details/), **verified**;
   applying it to this case is an inference).
 - Export compliance: the app uses standard encryption that the OS does not
-  provide (section 4.8). `ITSAppUsesNonExemptEncryption` is set accordingly
-  and the standard US documentation is filed before the first TestFlight
-  build.
+  provide (section 4.8). For that case, and with France excluded, App Store
+  Connect's encryption questions ask for no documents, and
+  `ITSAppUsesNonExemptEncryption` is `false` as Apple's result directs
+  ([RELEASING.md](RELEASING.md#export-compliance)). The US
+  self-classification report of section 4.8 is a separate matter and is
+  not filed through App Store Connect.
 - Availability: France is excluded because it requires its own encryption
   declaration. Before release the country list is checked once more, and
   any other country or region that needs an extra filing, licence or local

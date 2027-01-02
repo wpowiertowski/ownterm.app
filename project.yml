@@ -62,11 +62,13 @@ targets:
         # the app. XcodeGen would otherwise fill in literals.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # The app ships its own encryption in the Go bridge (SSH now, WireGuard with the
-        # Tailscale node), which is standard but not provided by the system, so this is
-        # true (docs/ARCHITECTURE.md, sections 4.8 and 9). App Store Connect then asks
-        # which kind of encryption it is; see docs/RELEASING.md.
-        ITSAppUsesNonExemptEncryption: true
+        # The app ships its own encryption in the Go bridge: SSH, and WireGuard with the
+        # Tailscale node. Both are standard algorithms that the system does not provide.
+        # For that case, and an app not distributed in France, App Store Connect's encryption
+        # questions end with "you don't need to upload any documents" and say to declare
+        # that here. So this is false, and it stays false only while both answers hold;
+        # see docs/RELEASING.md. With true and no compliance code, uploads are rejected.
+        ITSAppUsesNonExemptEncryption: false
         # iOS asks the user before an app may reach the local network. Without this text the
         # request is refused silently, and a LAN host then looks unreachable.
         NSLocalNetworkUsageDescription: >-

@@ -98,18 +98,32 @@ variables set. They have not yet run in Xcode Cloud itself.
 
 ### Export compliance
 
-`ITSAppUsesNonExemptEncryption` is `true` in the app's Info.plist, because the Go bridge
-ships its own SSH and, with the Tailscale node, WireGuard. These are standard algorithms,
-but the app carries the implementation; it is not the system's.
+The Go bridge ships its own SSH and, with the Tailscale node, WireGuard. These are
+standard algorithms, but the app carries the implementation; it is not the system's.
 
-In App Store Connect, under App Information, App Encryption Documentation, describe the
-encryption as standard algorithms that are not provided by Apple's operating system. For
-that case Apple asks for a French encryption declaration, and only for distribution in
-France, which this app leaves out (docs/ARCHITECTURE.md, assumption A11).
+App Store Connect decides what that requires. Under App Information, App Encryption
+Documentation, the questions were answered on 1 January 2027 as follows:
 
-If a build shows "Missing Compliance" in TestFlight, answer the same question for that
-build with its Manage link. Apple's documentation does not say whether this status keeps
-a build from internal testers, so check it on the first build.
+| Question | Answer |
+|---|---|
+| Which encryption algorithms does the app implement? | Standard encryption algorithms instead of, or in addition to, using or accessing the encryption within Apple's operating system. Not proprietary ones. |
+| Will the app be available for distribution in France? | No (docs/ARCHITECTURE.md, assumption A11) |
+
+Apple's result: no documents need to be uploaded, and the Info.plist may say so to avoid
+the questions on every submission. `ITSAppUsesNonExemptEncryption` is therefore `false`
+in `project.yml`. In practice the key says whether Apple needs documentation, not whether
+the app encrypts anything.
+
+Two things follow:
+
+- The value is right only while both answers hold. If the app adds a proprietary
+  algorithm, or is to be sold in France, answer the questions again first. France needs
+  an approved French encryption declaration, and Apple then issues a code that goes into
+  the Info.plist as `ITSEncryptionExportComplianceCode`.
+- France must stay unticked when the app's availability is set in App Store Connect.
+
+With the key set to `true` and no code, App Store Connect rejects the upload with
+"Invalid Export Compliance Code". That is what the first upload of this app ran into.
 
 The yearly US self-classification report that section 4.8 of the architecture plan
 mentions is separate from App Store Connect and is not filed through it.
@@ -119,3 +133,7 @@ mentions is separate from App Store Connect and is not filed through it.
 - `MARKETING_VERSION` in `project.yml` is the version users see. Change it by hand, then
   run `scripts/generate-project.sh` and commit the project.
 - The build number comes from Xcode Cloud. Local builds are always build 1.
+- Build 1 of version 0.1.0 was archived on a Mac and uploaded with `xcodebuild` and an
+  App Store Connect API key, before the Xcode Cloud workflow existed. When the workflow
+  is created, set its next build number to 2 or higher (in the workflow's settings in App
+  Store Connect), or its first upload is rejected as a duplicate.
