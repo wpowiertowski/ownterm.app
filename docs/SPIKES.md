@@ -9,7 +9,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 
 | Spike | Screen | Status |
 |---|---|---|
-| S1. Embedded Tailscale node | S1: Tailscale node | Built. Not yet run on a device. |
+| S1. Embedded Tailscale node | S1: Tailscale node | Partly run on an iPhone: sign-in and the device list work. The dial, relaunch and suspend steps are still to do. |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Built. Not yet run on a device. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
 
@@ -51,6 +51,8 @@ Limits of this version:
   backups. The Keychain store of section 4.6 is not built yet.
 - Nothing authenticates. The dial stops after the server's banner.
 - The recovery procedure has never run on a device. That is the point of the spike.
+- The Node section shows a warning, "getting OS base config is not supported". It is
+  expected: the node cannot read the system's DNS settings on iOS.
 
 ## S3. Password AutoFill
 

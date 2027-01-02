@@ -51,8 +51,8 @@ final class TailnetSpikeModel {
         }
         // There is no callback address: the sign-in is over when the node is running.
         if status.isRunning, webAuth.isPresenting {
+            append("signed in; closing the sign-in sheet")
             webAuth.dismiss()
-            append("signed in; sign-in sheet dismissed automatically")
         }
     }
 

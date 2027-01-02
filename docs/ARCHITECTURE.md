@@ -302,15 +302,15 @@ Details the design depends on:
 | Topic | Finding | Label |
 |---|---|---|
 | Login flow | With no auth key and state `NeedsLogin`, tsnet starts an interactive login and publishes an auth URL (`Status.AuthURL`, and `BrowseToURL` on the IPN bus). `Server.Up` blocks until `Running` and does not fail on `NeedsLogin`. The bridge therefore starts the node asynchronously and reports state changes to Swift. | **verified** ([tsnet.go](https://github.com/tailscale/tailscale/blob/main/tsnet/tsnet.go)) |
-| Showing the login page | Swift opens the auth URL in `ASWebAuthenticationSession`. There is no callback URL; completion is detected when node state becomes `Running`, and the app then dismisses the sheet. | **assumption** (spike S1) |
+| Showing the login page | Swift opens the auth URL in `ASWebAuthenticationSession`. There is no callback URL; completion is detected when node state becomes `Running`, and the app then dismisses the sheet. After the app cancels the session, the system does not call its completion handler, so the app must not wait for it. | **verified** on an iPhone (spike S1) |
 | Auth keys | Also supported as an advanced option: the user pastes a key. OAuth clients are not offered; they need a secret and suit servers, not a phone app. | **verified** (fields exist); choice is ours |
 | Separate device | The embedded node has its own node key and appears as its own device in the tailnet. It is not ephemeral, because an ephemeral phone would be removed while offline and need a new login. | **verified** by design; effect on plan device limits is an **assumption** |
 | Node state storage | `ipn.StateStore` is `ReadState` and `WriteState`. The bridge implements it with callbacks into a Swift Keychain store (section 4.6). | **verified** ([store.go](https://github.com/tailscale/tailscale/blob/main/ipn/store.go)) |
 | MagicDNS | `Server.Dial` resolves MagicDNS names, including short names, from the netmap before falling back to the system resolver. iOS's own resolver does not know these names, so tailnet hosts are always dialled by name through the bridge. | **verified** ([tsdial.go](https://github.com/tailscale/tailscale/blob/main/net/tsdial/tsdial.go)) |
 | Tailscale SSH | Works as an ordinary SSH connection with `none` auth; see section 4.2. | **verified** |
-| Expired login | An expired node key puts the node in `NeedsLogin`. `Status.Self.KeyExpiry` allows a warning in advance. Default expiry is 180 days. | State: **verified** ([local.go](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/local.go)). 180 days: **assumption** (Tailscale docs were not reachable from the research environment) |
+| Expired login | An expired node key puts the node in `NeedsLogin`. `Status.Self.KeyExpiry` allows a warning in advance. Default expiry is 180 days. | State: **verified** ([local.go](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/local.go)). 180 days: **observed** in spike S1 (a node signed in on 1 January 2027 was given a key that expires on 30 June 2027) |
 | Binary size | A third-party Flutter plugin reports about 23 MB for an iOS tsnet archive, about 14 MB after App Store compression. | **assumption** (third-party figure, [tsnet_flutter](https://pub.dev/documentation/tsnet_flutter/0.3.0)). First measurement with tsnet 1.106.8 and `ts_omit_logtail`: the device archive is 26.3 MB, and it grows the executable of an unsigned Release build from 1.2 MB to 19.1 MB (8.0 MB when the app bundle is zipped). The App Store download size is still to be read from a TestFlight build |
-| Memory | No current figure found for in-app tsnet. The 50 MB-class limits that constrain Tailscale's own app apply to Network Extensions, not to code running inside the app process. | **assumption**; measured in M1 |
+| Memory | No current figure found for in-app tsnet. The 50 MB-class limits that constrain Tailscale's own app apply to Network Extensions, not to code running inside the app process. | First measurement (spike S1, iPhone Air): 48 MB for the whole app with the node signed in and idle. Not yet measured with a connection open |
 | Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists. On every foreground the app asks the bridge to rebind, then checks status, and restarts the node if it does not reach `Running` within a deadline. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go)); the recovery procedure is an **assumption** (spike S1) |
 | Loopback listener | The SOCKS5 and LocalAPI loopback listener goes stale after iOS suspends the app. The recommended design never uses it. | **verified** ([tailscale#20060](https://github.com/tailscale/tailscale/issues/20060), open) |
 | SSH connections across suspend | Assumed dead after any suspend longer than a few seconds. The state machine always opens a new SSH connection. | **assumption**, conservative |
@@ -1482,12 +1482,23 @@ apply if milestones M1, M2 or M5 disprove a choice.
 
 ## Appendix A: Spikes
 
-### S1. Embedded Tailscale node on a physical device: built, not yet run on a device
+### S1. Embedded Tailscale node on a physical device: partly run
 
 The spike is built: the bridge holds a `tsnet` node and a banner reader, and
 the app has a screen that drives them and logs what the steps below ask for.
-[SPIKES.md](SPIKES.md) says how to run it. None of the pass criteria is met
-until that has been done on a physical iPhone.
+[SPIKES.md](SPIKES.md) says how to run it.
+
+First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1):
+
+- Sign-in completed inside the app, and the app closed the sheet when the
+  node reached `Running`. This pass criterion is met.
+- The node joined the tailnet as its own device and listed the other
+  devices. App memory was 48 MB with the node idle.
+- The node reports a health warning, "getting OS base config is not
+  supported": tsnet cannot read the system's DNS settings on iOS. It is
+  expected and the real implementation should not show it to the user.
+- Still to run: the dial by MagicDNS name, the relaunch, and every suspend
+  case. Those pass criteria are open.
 
 What has been checked without a device, with tsnet 1.106.8:
 

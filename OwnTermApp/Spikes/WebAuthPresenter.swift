@@ -21,7 +21,9 @@ final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationContextPr
 
     private var session: ASWebAuthenticationSession?
     private var anchor: ASPresentationAnchor?
-    private var dismissing = false
+    private var onClose: (@MainActor (Outcome) -> Void)?
+    /// Tells a late callback of an earlier session apart from the current one.
+    private var presentation = 0
 
     var isPresenting: Bool { session != nil }
 
@@ -33,21 +35,18 @@ final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationContextPr
             return
         }
         anchor = scene.keyWindow ?? UIWindow(windowScene: scene)
-        dismissing = false
+        presentation += 1
+        let presented = presentation
         // The scheme is never called; the session needs one to be created.
         let session = ASWebAuthenticationSession(url: url, callback: .customScheme("ownterm")) { [weak self] _, error in
             let message = error.map { ($0 as? ASWebAuthenticationSessionError)?.code == .canceledLogin ? nil : $0.localizedDescription }
             Task { @MainActor in
-                guard let self else { return }
-                let dismissedByApp = self.dismissing
-                self.session = nil
-                self.dismissing = false
-                if dismissedByApp {
-                    onClose(.dismissedByApp)
-                } else if let failure = message ?? nil {
-                    onClose(.failed(failure))
+                // Nothing to do if the app closed this sheet itself: `dismiss()` reported it.
+                guard let self, self.session != nil, self.presentation == presented else { return }
+                if let failure = message ?? nil {
+                    self.close(.failed(failure))
                 } else {
-                    onClose(.cancelledByUser)
+                    self.close(.cancelledByUser)
                 }
             }
         }
@@ -55,16 +54,26 @@ final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationContextPr
         // Share Safari's cookies, so an identity provider the user is signed in to is not asked again.
         session.prefersEphemeralWebBrowserSession = false
         self.session = session
+        self.onClose = onClose
         if !session.start() {
-            self.session = nil
-            onClose(.failed("the sheet could not be presented"))
+            close(.failed("the sheet could not be presented"))
         }
     }
 
+    /// Closes the sheet from the app. The system does not call the session's completion
+    /// handler after `cancel()` (seen on an iPhone in spike S1), so the outcome is reported
+    /// from here and not from the handler.
     func dismiss() {
         guard let session else { return }
-        dismissing = true
         session.cancel()
+        close(.dismissedByApp)
+    }
+
+    private func close(_ outcome: Outcome) {
+        let onClose = self.onClose
+        session = nil
+        self.onClose = nil
+        onClose?(outcome)
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
