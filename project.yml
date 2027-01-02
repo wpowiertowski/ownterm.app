@@ -95,6 +95,10 @@ targets:
         product: Core
       - package: OwnTerm
         product: TmuxKit
+      - package: OwnTerm
+        product: SessionCore
+      - package: OwnTerm
+        product: TerminalUI
       # The Go bridge, built by `scripts/build-bridge.sh ios` and not committed. A static
       # library: linked, never embedded.
       - framework: Bridge/build/OwnTermBridge.xcframework

@@ -31,3 +31,8 @@ case "${CI_XCODEBUILD_ACTION:-}" in
 esac
 echo "Building the bridge ($mode) for action '${CI_XCODEBUILD_ACTION:-unset}'."
 scripts/build-bridge.sh "$mode"
+
+# SwiftTerm generates two source files with a build plugin. Xcode refuses a package plugin
+# nobody has approved, and Xcode Cloud has nobody to ask. The plugin is fixed by the exact
+# version in Package.resolved (docs/RELEASING.md). The key's spelling is Xcode's own.
+defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES

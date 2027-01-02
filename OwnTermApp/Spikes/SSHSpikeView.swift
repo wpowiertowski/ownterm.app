@@ -1,6 +1,7 @@
 import BridgeKit
 import Core
 import SwiftUI
+import TmuxKit
 import UIKit
 
 /// The M1 test screen: an SSH connection with a key or a password, a shell in a terminal
@@ -8,6 +9,7 @@ import UIKit
 struct SSHSpikeView: View {
     @State private var model = SSHSpikeModel()
     @State private var command = ""
+    @State private var newSessionName = ""
     @State private var nodeState = ""
     @AppStorage("spike.m1.host") private var host = ""
     @AppStorage("spike.m1.user") private var user = ""
@@ -16,6 +18,10 @@ struct SSHSpikeView: View {
 
     var body: some View {
         List {
+            // Once connected the sessions come first: they are what the connection is for.
+            if case .connected = model.state {
+                terminalSection
+            }
             keySection
             connectionSection
             if case .connected = model.state {
@@ -29,6 +35,10 @@ struct SSHSpikeView: View {
             #if DEBUG
             if Scripted.password != nil {
                 await model.connect(host: host, user: user, viaTailnet: viaTailnet, offerKey: offerKey)
+                if Scripted.terminal != nil {
+                    model.openScriptedTerminal()
+                    return
+                }
                 await model.measureThroughput()
                 await model.testControlMode()
                 if Scripted.installKey {
@@ -57,6 +67,16 @@ struct SSHSpikeView: View {
         .sheet(item: challengePresented) { question in
             SSHChallengeSheet(question: question) { model.answerChallenge($0) }
         }
+        .fullScreenCover(item: terminalPresented) { terminal in
+            TerminalSessionView(name: terminal.name, persists: terminal.persists, notice: terminal.notice,
+                                controller: terminal.controller) {
+                Task { await model.terminalClosed() }
+            }
+        }
+    }
+
+    private var terminalPresented: Binding<SSHSpikeModel.TerminalPresentation?> {
+        Binding(get: { model.terminal }, set: { if $0 == nil { Task { await model.terminalClosed() } } })
     }
 
     // A dialog that goes away without a choice is a refusal.
@@ -134,6 +154,66 @@ struct SSHSpikeView: View {
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
+    }
+
+    /// The session chooser: the server's tmux sessions, a new one, or a shell without tmux.
+    private var terminalSection: some View {
+        Section {
+            switch model.tmux {
+            case .missing:
+                Text("No tmux was found on this server.")
+                    .foregroundStyle(.secondary)
+            case .found(_, _, let sessions):
+                ForEach(sessions) { session in
+                    Button {
+                        model.openTerminal(.attach(session))
+                    } label: {
+                        SessionRow(session: session)
+                    }
+                    .accessibilityIdentifier("session-\(session.name)")
+                }
+                HStack {
+                    TextField(model.suggestedName, text: $newSessionName)
+                        .accessibilityIdentifier("new-session-name")
+                    Button("New session") {
+                        model.openTerminal(.create(name: newSessionName.isEmpty ? model.suggestedName : newSessionName))
+                        newSessionName = ""
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.problem(inSessionName: newSessionName) != nil)
+                    .accessibilityIdentifier("new-session")
+                }
+                if let problem = model.problem(inSessionName: newSessionName) {
+                    Text(Self.text(for: problem))
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+            Button("Open a login shell") { model.openTerminal(.shell) }
+                .accessibilityIdentifier("login-shell")
+        } header: {
+            Text("Terminal")
+        } footer: {
+            switch model.tmux {
+            case .missing:
+                Text("A login shell ends when the connection drops.")
+            case .found(_, let version, _):
+                Text("tmux \(version.text). A session keeps running when you detach or the connection drops. Leave the name empty to use the suggested one.")
+            }
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+    }
+
+    private static func text(for problem: SessionName.Problem) -> String {
+        switch problem {
+        case .empty: "Enter a name."
+        case .reservedCharacter: "A name cannot contain . : # $ or \\"
+        case .firstCharacter: "A name starts with a letter or a digit."
+        case .unprintable: "A name cannot contain control characters or end with a space."
+        case .tooLong: "A name has at most \(SessionName.lengthLimit) characters."
+        case .taken: "A session with this name exists. Pick it from the list to attach."
+        }
     }
 
     private var shellSection: some View {
@@ -214,6 +294,31 @@ struct SSHSpikeView: View {
 /// punctuation has to be off: it turns the straight quotes of a command into typographic
 /// ones, which a shell takes as ordinary characters, and two hyphens into a dash. SwiftUI's
 /// `TextField` has no switch for it. Return sends the line and keeps the keyboard up.
+/// One tmux session in the chooser.
+private struct SessionRow: View {
+    let session: TmuxSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // Label colours, not the button's tint: the yellow is hard to read on white.
+            Text(SessionName.display(session.name))
+                .foregroundStyle(Color.primary)
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(Color.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var detail: String {
+        let windows = session.windows == 1 ? "1 window" : "\(session.windows) windows"
+        let attached = session.attachedClients == 0 ? "not attached" : "attached elsewhere"
+        let used = session.lastActivity.formatted(.relative(presentation: .named))
+        return "\(windows) · \(attached) · used \(used)"
+    }
+}
+
 private struct CommandField: UIViewRepresentable {
     @Binding var text: String
     let send: () -> Void

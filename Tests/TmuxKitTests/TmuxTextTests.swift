@@ -88,6 +88,13 @@ import Testing
     #expect(TmuxLaunch.attach(session: "my work") == "'tmux' -u -CC attach-session -t '=my work'")
     #expect(TmuxLaunch.attach(session: SessionID(12), tmux: "/usr/bin/tmux") == "'/usr/bin/tmux' -u -CC attach-session -t '$12'")
     #expect(TmuxLaunch.request("x").terminal?.term == "dumb" && TmuxLaunch.request("x").command == "x")
+    // Plain mode, for a tmux without flow control: the same commands without `-CC`, on a
+    // terminal that tmux draws into.
+    #expect(TmuxLaunch.attach(session: SessionID(12), tmux: "/usr/bin/tmux", mode: .plain) == "'/usr/bin/tmux' -u attach-session -t '$12'")
+    #expect(TmuxLaunch.attach(session: "my work", mode: .plain) == "'tmux' -u attach-session -t '=my work'")
+    #expect(TmuxLaunch.create(session: "amber-fox", mode: .plain) == "'tmux' -u new-session -s 'amber-fox'")
+    let plain = TmuxLaunch.plainRequest("x", size: TerminalSize(columns: 100, rows: 30)!)
+    #expect(plain.command == "x" && plain.terminal == PseudoTerminal(term: "xterm-256color", size: TerminalSize(columns: 100, rows: 30)!))
     #expect(TmuxLaunch.create(session: "amber-fox", tmux: "/opt/homebrew/bin/tmux")
         == "'/opt/homebrew/bin/tmux' -u -CC new-session -s 'amber-fox'")
 }

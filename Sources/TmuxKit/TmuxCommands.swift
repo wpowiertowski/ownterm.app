@@ -52,8 +52,8 @@ public enum TmuxLaunch {
 
     /// Attaches to a session the probe has just listed. The number always finds its
     /// session, whatever the name holds.
-    public static func attach(session id: SessionID, tmux path: String = "tmux") -> String {
-        "\(TmuxQuote.shell(path)) -u -CC attach-session -t \(TmuxQuote.shell(id.description))"
+    public static func attach(session id: SessionID, tmux path: String = "tmux", mode: Mode = .control) -> String {
+        "\(TmuxQuote.shell(path)) \(mode.flags) attach-session -t \(TmuxQuote.shell(id.description))"
     }
 
     /// Attaches to the session with exactly this name. The `=` stops tmux from matching
@@ -64,14 +64,36 @@ public enum TmuxLaunch {
     /// a session whose name holds a `$` before a letter: tmux stores and lists such a
     /// name with backslashes, and then matches neither form (tmux 3.4). The chooser
     /// attaches by number for that reason.
-    public static func attach(session name: String, tmux path: String = "tmux") -> String {
-        "\(TmuxQuote.shell(path)) -u -CC attach-session -t \(TmuxQuote.shell("=" + name))"
+    public static func attach(session name: String, tmux path: String = "tmux", mode: Mode = .control) -> String {
+        "\(TmuxQuote.shell(path)) \(mode.flags) attach-session -t \(TmuxQuote.shell("=" + name))"
     }
 
     /// Creates a session. Without `-A`, so a name that exists is an error and never a
     /// silent attach to a session the user did not pick.
-    public static func create(session name: String, tmux path: String = "tmux") -> String {
-        "\(TmuxQuote.shell(path)) -u -CC new-session -s \(TmuxQuote.shell(name))"
+    public static func create(session name: String, tmux path: String = "tmux", mode: Mode = .control) -> String {
+        "\(TmuxQuote.shell(path)) \(mode.flags) new-session -s \(TmuxQuote.shell(name))"
+    }
+
+    /// How tmux talks to the app.
+    public enum Mode: Sendable {
+        /// The control protocol, for tmux 3.2 and later. Run with `request`.
+        case control
+        /// tmux draws its own screen into the app's terminal, for an older tmux. Run
+        /// with `plainRequest`.
+        case plain
+
+        var flags: String {
+            switch self {
+            case .control: "-u -CC"
+            case .plain: "-u"
+            }
+        }
+    }
+
+    /// The channel request for a command in plain mode: a terminal of the size the
+    /// app's terminal has, which tmux draws into.
+    public static func plainRequest(_ command: String, size: TerminalSize) -> ChannelRequest {
+        ChannelRequest(command: command, terminal: PseudoTerminal(size: size))
     }
 }
 

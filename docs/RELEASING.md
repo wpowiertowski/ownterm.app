@@ -55,11 +55,29 @@ this section records how ours is set up.
 
 | File | Runs | Does |
 |---|---|---|
-| `ci_scripts/ci_post_clone.sh` | after the clone | Installs Go with Homebrew, pins it to the `toolchain` line of `Bridge/go.mod`, and builds the bridge xcframework. For an archive it builds the device slice only. |
+| `ci_scripts/ci_post_clone.sh` | after the clone | Installs Go with Homebrew, pins it to the `toolchain` line of `Bridge/go.mod`, and builds the bridge xcframework. For an archive it builds the device slice only. Then it lets Xcode run SwiftTerm's build plugin (see below). |
 | `ci_scripts/ci_pre_xcodebuild.sh` | before `xcodebuild` | Sets the build number to Xcode Cloud's `CI_BUILD_NUMBER`, so every upload has a new one. |
 
 Both were rehearsed locally in a fresh copy of the repository with the Xcode Cloud
 variables set. They have not yet run in Xcode Cloud itself.
+
+### SwiftTerm's build plugin
+
+SwiftTerm, the terminal engine, comes with a build plugin, `SwiftTermBuildInfoPlugin`.
+Xcode refuses to run a package's plugin until someone approves it, and a build from the
+command line fails with "Validate plug-in" instead of asking. So:
+
+- In Xcode, the first build asks: choose Trust & Enable.
+- `xcodebuild` takes `-skipPackagePluginValidation`. CI passes it
+  (`.github/actions/ios-app/action.yml`), and an archive made by hand needs it too.
+- Xcode Cloud has no flag to pass, so `ci_post_clone.sh` sets the Xcode default that does
+  the same. This is the part that has not run yet.
+
+What the plugin does was read in version 1.99.8, the one `Package.resolved` fixes: it
+runs `git` in SwiftTerm's own checkout to read its version, and writes two Swift files
+into the build directory, one with that version and one with a terminfo table. It does
+not use the network and writes nowhere else. The version is fixed with `exact:` in
+`Package.swift`; read the plugin again before raising it.
 
 ### Creating the workflow
 

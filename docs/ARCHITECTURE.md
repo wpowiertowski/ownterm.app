@@ -1617,9 +1617,34 @@ State on 2 January 2027:
   size, a pause under `yes`, the session's end and a detach are covered.
   That is the third criterion above for the engine; on a device it waits
   for the view.
-- Not started: the terminal view (SwiftTerm) with the key bar, the session
-  chooser's screen, selection and copy (S2's device steps), and the choice
-  of the fallbacks.
+- The terminal is on screen. `TerminalUI` wraps SwiftTerm's view
+  (`TerminalSurface`) and joins it to a backend (`TerminalController`):
+  the view's size starts the connection, the backend's events go to the
+  view in order, and typing, paste and size changes go back in order. When
+  a tmux pane has another size than the view, because a second client is
+  attached, the terminal takes the pane's size. A program's clipboard
+  write (OSC 52) goes to the pasteboard, up to 1 MB, and the screen says
+  so; a program can never read the pasteboard. The theme is Monokai Pro.
+- The session chooser is the Terminal section of the "M1: SSH session"
+  screen, first on the screen once connected: the server's tmux sessions
+  with their windows, whether another client is attached and when they
+  were last used; a field for a new session with a generated name as the
+  suggestion; and a login shell. The backend is chosen from the probe:
+  control mode for tmux 3.2 and later, tmux drawing its own screen for an
+  older one, a login shell when there is no tmux or the user asks for
+  one. The last two say on screen what they cannot do. Detach leaves the
+  session running and brings the chooser back with a fresh list.
+- Run in the simulator against tmux 3.4 in the container: a new session,
+  typing, colours, attaching again to a session with `vi` open, and a
+  login shell. `PTYBackend` is tested over SSH for a login shell (typing,
+  a new size, a marked paste, exit) and for tmux without control mode
+  (its own screen, detach, attach again, the session's end). Not yet run
+  on a device.
+- Not started: the app's own key bar (the terminal shows SwiftTerm's),
+  confirmation before a paste with line breaks, links, hardware-keyboard
+  shortcuts, selection and copy (S2's device steps), and tests that pick
+  the fallbacks against the no-tmux and old-tmux containers. There is no
+  container with a tmux older than 3.2 yet.
 
 ### M3. Connection state machine
 

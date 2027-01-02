@@ -2,6 +2,8 @@ import BridgeKit
 import Core
 import Foundation
 import Observation
+import SessionCore
+import TerminalUI
 import TmuxKit
 
 /// Drives the M1 test screen (docs/ARCHITECTURE.md, milestone M1): connect over the tailnet
@@ -54,6 +56,10 @@ final class SSHSpikeModel {
     private(set) var tmux = TmuxProbe.missing
     private(set) var testingControlMode = false
     private(set) var installingKey = false
+    /// The terminal on screen, if one is open.
+    private(set) var terminal: TerminalPresentation?
+    /// A name for a new session that no session on the server has.
+    private(set) var suggestedName = ""
 
     // The questions the connection is waiting on. The view presents them.
     private(set) var hostKeyQuestion: HostKeyQuestion?
@@ -186,6 +192,8 @@ final class SSHSpikeModel {
         measuring = false
         installingKey = false
         tmux = .missing
+        terminal?.controller.close()
+        terminal = nil
         await shell?.close()
         await session?.close()
     }
@@ -208,6 +216,7 @@ final class SSHSpikeModel {
             case .missing:
                 append("tmux: not found (probe exit \(result.status.code.map(String.init) ?? "none"))")
             case .found(let path, let version, let sessions):
+                suggestedName = SessionName.generate(avoiding: sessions.map(\.name))
                 let list = sessions.map { session in
                     "\(SessionName.display(session.name)) (\(session.windows) windows, \(session.attachedClients) attached)"
                 }
@@ -271,6 +280,105 @@ final class SSHSpikeModel {
             append("RESULT control mode on tmux \(version): FAILED to start after \(elapsed()): \(error)")
         }
         if self.session != nil { await probe(session) }
+    }
+
+    // MARK: - Terminals
+
+    /// What the session chooser offers (docs/ARCHITECTURE.md, section 4.4, "Choosing a
+    /// session").
+    enum TerminalChoice: Equatable {
+        case attach(TmuxSession)
+        /// A new tmux session with this name.
+        case create(name: String)
+        /// A login shell with no tmux around it.
+        case shell
+    }
+
+    struct TerminalPresentation: Identifiable {
+        let id = UUID()
+        let name: String
+        /// A tmux session goes on when the terminal is closed; a shell ends with it.
+        let persists: Bool
+        /// What the user should know about this kind of terminal.
+        let notice: String?
+        let controller: TerminalController
+    }
+
+    /// Why a typed name cannot be a new session's, or `nil` if it can. An empty field
+    /// means the suggested name.
+    func problem(inSessionName typed: String) -> SessionName.Problem? {
+        guard !typed.isEmpty, case .found(_, _, let sessions) = tmux else { return nil }
+        return SessionName.problem(in: typed, existing: sessions.map(\.name))
+    }
+
+    /// Opens a terminal. The connection to tmux or the shell is made when the terminal
+    /// is on screen and knows its size.
+    func openTerminal(_ choice: TerminalChoice) {
+        guard let session, terminal == nil else { return }
+        let found = tmux
+        var controlMode = false
+        var version = ""
+        if case .found(_, let tmuxVersion, _) = found {
+            controlMode = tmuxVersion.supportsControlMode
+            version = tmuxVersion.text
+        }
+        let name: String
+        var notice: String?
+        switch choice {
+        case .attach(let target): name = SessionName.display(target.name)
+        case .create(let new): name = new
+        case .shell:
+            name = "Login shell"
+            notice = "A login shell ends when the connection drops."
+        }
+        if choice != .shell, !controlMode {
+            notice = "tmux \(version) is older than 3.2: the session persists, but only the visible screen can be scrolled and selected."
+        }
+        append("terminal: \(name)\(choice == .shell ? "" : controlMode ? ", control mode" : ", plain mode")")
+        let controller = TerminalController { size in
+            try await Self.backend(for: choice, on: session, tmux: found, size: size)
+        }
+        terminal = TerminalPresentation(name: name, persists: choice != .shell, notice: notice, controller: controller)
+    }
+
+    /// The terminal left the screen.
+    func terminalClosed() async {
+        guard let closed = terminal else { return }
+        closed.controller.close()
+        terminal = nil
+        append("terminal closed: \(closed.name)")
+        // The list of sessions has probably changed.
+        if let session { await probe(session) }
+    }
+
+    private static func backend(for choice: TerminalChoice, on session: any SSHSession, tmux: TmuxProbe,
+                                size: TerminalSize) async throws -> any TerminalBackend {
+        guard choice != .shell, case .found(let path, let version, _) = tmux else {
+            let backend = PTYBackend(channel: try await session.open(.shell(PseudoTerminal(size: size))), size: size)
+            await backend.start()
+            return backend
+        }
+        let mode: TmuxLaunch.Mode = version.supportsControlMode ? .control : .plain
+        let command: String
+        switch choice {
+        case .attach(let target): command = TmuxLaunch.attach(session: target.id, tmux: path, mode: mode)
+        case .create(let name): command = TmuxLaunch.create(session: name, tmux: path, mode: mode)
+        case .shell: preconditionFailure("handled above")
+        }
+        switch mode {
+        case .plain:
+            let backend = PTYBackend(channel: try await session.open(TmuxLaunch.plainRequest(command, size: size)), size: size)
+            await backend.start()
+            return backend
+        case .control:
+            let backend = TmuxPaneBackend(channel: try await session.open(TmuxLaunch.request(command)), size: size)
+            do {
+                try await backend.start()
+            } catch {
+                throw TerminalOpenError(error)
+            }
+            return backend
+        }
     }
 
     private func openShell(_ session: any SSHSession, connection current: Int) async throws(SSHError) {
@@ -459,18 +567,53 @@ final class SSHSpikeModel {
 /// With `-spikeInstallKey YES` it then adds the key to the server, making one if there is
 /// none, and connects again with it.
 enum Scripted {
+    /// `-spikeTerminal shell`, `new` or `attach:<name>` opens that terminal once the
+    /// server has been probed, and `-spikeType <line>` is typed into it.
+    static var terminal: String? { UserDefaults.standard.string(forKey: "spikeTerminal") }
+    static var type: String? { UserDefaults.standard.string(forKey: "spikeType") }
     static var password: String? { UserDefaults.standard.string(forKey: "spikePassword") }
     static var installKey: Bool { UserDefaults.standard.bool(forKey: "spikeInstallKey") }
     static var command: String? { UserDefaults.standard.string(forKey: "spikeCommand") }
 }
 
 extension SSHSpikeModel {
+    /// Opens the terminal that `-spikeTerminal` names.
+    func openScriptedTerminal() {
+        guard let wanted = Scripted.terminal else { return }
+        if wanted == "shell" {
+            openTerminal(.shell)
+        } else if wanted == "new" {
+            openTerminal(.create(name: suggestedName))
+        } else if wanted.hasPrefix("attach:"), case .found(_, _, let sessions) = tmux,
+                  let target = sessions.first(where: { $0.name == wanted.dropFirst("attach:".count) }) {
+            openTerminal(.attach(target))
+        } else {
+            print("no terminal for -spikeTerminal \(wanted)")
+        }
+    }
+
     /// Prints what the shell section shows, for a scripted run to read.
     func printTranscript() {
         print("TRANSCRIPT BEGIN\n\(transcript)\nTRANSCRIPT END")
     }
 }
 #endif
+
+/// Why a terminal could not be opened, in words for the screen.
+struct TerminalOpenError: LocalizedError {
+    let errorDescription: String?
+
+    init(_ error: TmuxError) {
+        errorDescription = switch error {
+        case .rejected(let message): "tmux: \(message)"
+        case .ended(.exited(let reason)): "tmux ended\(reason.map { ": \($0)" } ?? "")"
+        case .ended(.failed(let message)): message
+        case .ended(.closed): "the connection to tmux was closed"
+        case .ended(.unresponsive): "tmux did not answer"
+        case .invalidCommand: "the command for tmux could not be sent"
+        }
+    }
+}
 
 /// Passes the connection's questions to the screen.
 private struct SpikeAuth: SSHAuthDelegate {
