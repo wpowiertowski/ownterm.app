@@ -55,6 +55,7 @@ public final class TerminalController {
     /// the engine follows a pane that tmux keeps at another size.
     @ObservationIgnored private var viewSize: TerminalSize?
     @ObservationIgnored private var engineSize: TerminalSize?
+    var engineRows: Int? { engineSize?.rows }
     /// The last size the backend has been told.
     @ObservationIgnored private var delivered: TerminalSize?
     /// The pane's size while the engine is held at it and not at the frame's.
