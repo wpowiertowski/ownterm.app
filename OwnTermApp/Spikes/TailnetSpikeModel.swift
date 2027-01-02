@@ -1,5 +1,6 @@
 import BridgeKit
 import Foundation
+import Network
 import Observation
 import UIKit
 
@@ -26,6 +27,35 @@ final class TailnetSpikeModel {
     private var backgroundedAt: Date?
     private var loggedState = ""
 
+    /// The system's view of the network. tsnet does not watch it on iOS; the app passes
+    /// each change on (docs/ARCHITECTURE.md, section 4.3).
+    private let pathMonitor = NWPathMonitor()
+    private var watchingNetwork = false
+    private var reportedNetwork: NetworkPath?
+
+    /// What the node needs to know about a network path, in a form that can cross actors.
+    struct NetworkPath: Equatable, Sendable, CustomStringConvertible {
+        /// The preferred interface, such as `en0` or `pdp_ip0`; nil with no network.
+        let interface: String?
+        let kind: String
+
+        init(_ path: NWPath) {
+            let preferred = path.status == .satisfied ? path.availableInterfaces.first : nil
+            interface = preferred?.name
+            kind = switch preferred?.type {
+            case .wifi: "Wi-Fi"
+            case .cellular: "cellular"
+            case .wiredEthernet: "Ethernet"
+            case .loopback: "loopback"
+            case .other: "other"
+            case nil: "none"
+            @unknown default: "unknown"
+            }
+        }
+
+        var description: String { interface.map { "\($0) (\(kind))" } ?? "no network" }
+    }
+
     /// How long the node may take to reach `Running` after a restart.
     private static let restartDeadline: Duration = .seconds(15)
     /// The pass criterion of S1: a dial succeeds within this long after foregrounding.
@@ -36,6 +66,7 @@ final class TailnetSpikeModel {
     /// Polls the node while the screen is visible. Cancel the task to stop.
     func poll() async {
         append("device \(Device.model), iOS \(UIDevice.current.systemVersion), bridge \(Bridge.version)")
+        watchNetwork()
         while !Task.isCancelled {
             await refresh()
             try? await Task.sleep(for: .seconds(1))
@@ -56,12 +87,57 @@ final class TailnetSpikeModel {
         }
     }
 
+    // MARK: - Network changes
+
+    private func watchNetwork() {
+        guard !watchingNetwork else { return }
+        watchingNetwork = true
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let network = NetworkPath(path)
+            Task { @MainActor in await self?.networkPathChanged(to: network) }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
+    }
+
+    /// Passes a new network path on to the node. While the app is in the background the
+    /// system delivers no updates; `becameActive` catches up.
+    private func networkPathChanged(to network: NetworkPath) async {
+        guard network != reportedNetwork else { return }
+        let first = reportedNetwork == nil
+        append(first ? "network: \(network)" : "network changed: \(reportedNetwork.map(String.init(describing:)) ?? "unknown") to \(network)")
+        guard backgroundedAt == nil else { return }
+        await reportNetwork(network, because: first ? "first path" : "path changed")
+    }
+
+    /// Tells the node about the network and logs what the node made of it.
+    @discardableResult
+    private func reportNetwork(_ network: NetworkPath, because reason: String) async -> Bool {
+        reportedNetwork = network
+        guard status.started else { return false }
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            let change = try await TailnetSpike.networkChanged(interface: network.interface)
+            let took = (clock.now - started).formatted(.units(allowed: [.milliseconds], width: .narrow))
+            let before = change.interfaceBefore ?? "none"
+            let after = change.interfaceAfter ?? "none"
+            append("node told of \(network) (\(reason)); its default interface: \(before == after ? after : "\(before) to \(after)"); took \(took)")
+            return true
+        } catch {
+            append("telling the node of \(network) failed: \(error)")
+            return false
+        }
+    }
+
     // MARK: - Node actions
 
     func start() async {
         await perform("start node") {
             try await TailnetSpike.start(stateDirectory: try Self.stateDirectory(), hostname: Self.hostname)
         }
+        // A node that starts after the first network path was seen has not heard of it.
+        await refresh()
+        await reportNetwork(NetworkPath(pathMonitor.currentPath), because: "node started")
     }
 
     func stop() async {
@@ -114,8 +190,9 @@ final class TailnetSpikeModel {
         append("app entered the background; node \(status.state)")
     }
 
-    /// The recovery procedure of section 4.3: rebind, dial, and restart the node only if
-    /// that dial fails. The log lines starting with RESULT answer S1's suspend question.
+    /// The recovery procedure of section 4.3: tell the node of the network as it is now,
+    /// dial, and restart the node only if that dial fails. The log lines starting with
+    /// RESULT answer S1's suspend question.
     func becameActive(host: String, viaTailnet: Bool, redial: Bool) async {
         guard let backgroundedAt else { return }
         self.backgroundedAt = nil
@@ -130,18 +207,18 @@ final class TailnetSpikeModel {
         busy = true
         defer { busy = false }
 
-        if viaTailnet, status.started {
-            do {
-                try await TailnetSpike.rebind()
-                append("rebind done, \(elapsed())")
-            } catch {
-                append("rebind failed: \(error)")
-            }
+        // Also when the dial is direct: the node has to recover either way.
+        let network = NetworkPath(pathMonitor.currentPath)
+        if network != reportedNetwork {
+            append("network changed while away: \(reportedNetwork.map(String.init(describing:)) ?? "unknown") to \(network)")
+        }
+        if await reportNetwork(network, because: "app became active") {
+            append("node recovery asked for, \(elapsed())")
         }
         var result = await TailnetSpike.sshBanner(address: address, viaTailnet: viaTailnet, timeout: Self.foregroundDialTimeout)
         lastBanner = result
         if result.succeeded {
-            append("RESULT after \(Self.format(away)) away: dial \(route(viaTailnet)) succeeded\(viaTailnet ? " after rebind" : ""), \(elapsed())")
+            append("RESULT after \(Self.format(away)) away: dial \(route(viaTailnet)) succeeded\(viaTailnet ? " without a node restart" : ""), \(elapsed())")
             return
         }
         append("dial \(route(viaTailnet)) failed, \(elapsed()): \(result.error ?? "unknown error")")

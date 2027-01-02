@@ -14,6 +14,9 @@ import Testing
 @Test func nodeCommandsFailWhileStopped() async {
     await #expect(throws: BridgeError(message: "tailnet node is not started")) { try await TailnetSpike.rebind() }
     await #expect(throws: BridgeError(message: "tailnet node is not started")) { try await TailnetSpike.login() }
+    await #expect(throws: BridgeError(message: "tailnet node is not started")) {
+        _ = try await TailnetSpike.networkChanged(interface: "en0")
+    }
     // Stopping a stopped node is not an error.
     await #expect(throws: Never.self) { try await TailnetSpike.stop() }
 }

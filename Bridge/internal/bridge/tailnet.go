@@ -202,9 +202,9 @@ func (t *Tailnet) Logout(ctx context.Context) error {
 	return lc.Logout(ctx)
 }
 
-// Rebind makes the node reopen its UDP sockets. The app calls it when it
-// returns to the foreground, because tsnet does not notice that iOS suspended
-// it (docs/ARCHITECTURE.md, section 4.3).
+// Rebind makes the node reopen its UDP sockets and nothing more. NetworkChanged
+// is what the app calls on its return to the foreground; this stays for
+// trying the step alone.
 func (t *Tailnet) Rebind(ctx context.Context) error {
 	srv, err := t.server()
 	if err != nil {
@@ -215,6 +215,72 @@ func (t *Tailnet) Rebind(ctx context.Context) error {
 		return err
 	}
 	return lc.DebugAction(ctx, "rebind")
+}
+
+// NetworkChange is what NetworkChanged found, in the form the C API returns it.
+type NetworkChange struct {
+	// InterfaceBefore and InterfaceAfter are the node's own idea of the
+	// interface that carries the default route, before and after the call.
+	InterfaceBefore string `json:"interfaceBefore,omitempty"`
+	InterfaceAfter  string `json:"interfaceAfter,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+// How long NetworkChanged waits for the node to take in a new interface.
+const networkChangeWait = time.Second
+
+// NetworkChanged tells the node that the device's network may have changed,
+// and which interface now carries the default route ("" if unknown). The app
+// calls it when the system reports a new network path and when it returns to
+// the foreground: tsnet does not learn of either by itself on iOS
+// (docs/ARCHITECTURE.md, section 4.3).
+//
+// The node re-reads the interfaces, reopens its UDP sockets, drops relay
+// connections made from addresses it no longer has, and looks for its
+// endpoints again. Spike S1 showed that reopening the sockets alone is not
+// enough after a change from Wi-Fi to cellular.
+func (t *Tailnet) NetworkChanged(ctx context.Context, interfaceName string) (NetworkChange, error) {
+	var change NetworkChange
+	srv, err := t.server()
+	if err != nil {
+		return change, err
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return change, err
+	}
+	monitor, ok := srv.Sys().NetMon.GetOK()
+	if !ok {
+		return change, errors.New("tailnet node has no network monitor")
+	}
+	defaultInterface := func() string {
+		if state := monitor.InterfaceState(); state != nil {
+			return state.DefaultRouteInterface
+		}
+		return ""
+	}
+	change.InterfaceBefore = defaultInterface()
+
+	reported := reportDefaultRouteInterface(interfaceName)
+	monitor.InjectEvent()
+	// The monitor takes the event in on its own goroutine. The rebind below
+	// decides which relay connections to drop from the monitor's state, so it
+	// must not run before that state shows the new interface.
+	if reported && change.InterfaceBefore != interfaceName {
+		deadline := time.Now().Add(networkChangeWait)
+		for defaultInterface() != interfaceName && time.Now().Before(deadline) && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// tsnet's Rebind "should be followed by a call to ReSTUN".
+	if err := lc.DebugAction(ctx, "rebind"); err != nil {
+		return change, err
+	}
+	if err := lc.DebugAction(ctx, "restun"); err != nil {
+		return change, err
+	}
+	change.InterfaceAfter = defaultInterface()
+	return change, nil
 }
 
 // Dial connects to a tailnet host. MagicDNS names, short names included, are

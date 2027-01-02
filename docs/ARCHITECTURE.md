@@ -311,7 +311,7 @@ Details the design depends on:
 | Expired login | An expired node key puts the node in `NeedsLogin`. `Status.Self.KeyExpiry` allows a warning in advance. Default expiry is 180 days. | State: **verified** ([local.go](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/local.go)). 180 days: **observed** in spike S1 (a node signed in on 1 January 2027 was given a key that expires on 30 June 2027) |
 | Binary size | A third-party Flutter plugin reports about 23 MB for an iOS tsnet archive, about 14 MB after App Store compression. | **assumption** (third-party figure, [tsnet_flutter](https://pub.dev/documentation/tsnet_flutter/0.3.0)). First measurement with tsnet 1.106.8 and `ts_omit_logtail`: the device archive is 26.3 MB, and it grows the executable of an unsigned Release build from 1.2 MB to 19.1 MB (8.0 MB when the app bundle is zipped). The App Store download size is still to be read from a TestFlight build |
 | Memory | No current figure found for in-app tsnet. The 50 MB-class limits that constrain Tailscale's own app apply to Network Extensions, not to code running inside the app process. | First measurement (spike S1, iPhone Air): 48 MB for the whole app with the node signed in and idle. Not yet measured with a connection open |
-| Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists. On every foreground the app asks the bridge to rebind, then checks status, and restarts the node if it does not reach `Running` within a deadline. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go)); the recovery procedure is an **assumption** (spike S1) |
+| Suspend and resume | tsnet on iOS does not detect that it slept (time-jump detection is compiled out for iOS). UDP sockets are rebound when sends fail. A `rebind` debug action exists, and tsnet's own comment says a rebind should be followed by a re-STUN. On Apple systems tsnet also expects the app to name the interface that carries the default route (`netmon.UpdateLastKnownDefaultRouteInterface`), as Tailscale's own apps do from `NWPathMonitor`. So on every new network path and on every foreground the app tells the bridge the current interface; the bridge passes it on, makes the node re-read the network, rebinds and re-STUNs. If a dial then fails, the node is restarted. | Source facts **verified** ([netmon.go](https://github.com/tailscale/tailscale/blob/main/net/netmon/netmon.go), [debug.go](https://github.com/tailscale/tailscale/blob/main/ipn/localapi/debug.go), `defaultroute_darwin.go`, `magicsock.go` at v1.106.8). Spike S1 on an iPhone: a rebind alone was enough after 4 minutes suspended on the same Wi-Fi, and was not enough after a change from Wi-Fi to cellular. With the interface report the same change recovered without a restart, 1.45 seconds after the app became active: **verified** on an iPhone |
 | Loopback listener | The SOCKS5 and LocalAPI loopback listener goes stale after iOS suspends the app. The recommended design never uses it. | **verified** ([tailscale#20060](https://github.com/tailscale/tailscale/issues/20060), open) |
 | SSH connections across suspend | Assumed dead after any suspend longer than a few seconds. The state machine always opens a new SSH connection. | **assumption**, conservative |
 | Log upload | tsnet uploads node logs to Tailscale's log service by default. OwnTerm disables this with the build tag `ts_omit_logtail`, set in `scripts/build-bridge.sh`: with it, tsnet returns before it creates the uploader. The bridge also calls `envknob.SetNoLogsNoSupport()`, which tells the control server that the node sends no logs; tsnet's own uploader does not consult that setting, so the tag is the switch that matters. | **verified** in source at v1.106.8 (tsnet.go, `feature/buildfeatures`); not yet confirmed by inspecting traffic (M1 exit criterion) |
@@ -1497,8 +1497,28 @@ First run, 1 January 2027, on an iPhone Air with TestFlight build 0.1.0 (1):
 - The node reports a health warning, "getting OS base config is not
   supported": tsnet cannot read the system's DNS settings on iOS. It is
   expected and the real implementation should not show it to the user.
-- Still to run: the dial by MagicDNS name, the relaunch, and every suspend
-  case. Those pass criteria are open.
+- After the app was closed and opened again, the node reached `Running`
+  with no new sign-in. App memory was 36 MB on a fresh start.
+- The SSH banner of a Mac in the tailnet was read by its MagicDNS short
+  name, with the phone's Tailscale app showing as offline: connected in
+  625 ms, banner after 827 ms. These two pass criteria are met.
+- Suspended for 4 minutes 13 seconds on the same Wi-Fi: a rebind took
+  20 ms and the dial succeeded 544 ms after the app became active. Met.
+- Suspended for 47 seconds with a change from Wi-Fi to cellular: the dial
+  after a rebind timed out at 5 seconds, and it succeeded only after a node
+  restart, 10.7 seconds after the app became active. The 5-second criterion
+  is **not met**. No new sign-in was needed, so it is not the spike's fail
+  case. The restart itself took about 3 seconds to reach `Running`.
+- Cause, from tsnet's source: the build tested only rebound the sockets.
+  It did not tell the node which interface is current, which tsnet needs
+  on Apple systems, and did not re-STUN. The recovery procedure in section
+  4.3 now does both.
+- The same case with that procedure (build 0.1.0 (2)), suspended for
+  1 minute 43 seconds with a change from Wi-Fi to cellular: the app told
+  the node of `pdp_ip0`, the node's default interface went from `en0` to
+  `pdp_ip0` in 18 ms, and the dial succeeded without a node restart
+  1.45 seconds after the app became active. The criterion is met.
+- Still to run: the 1-hour suspend.
 
 What has been checked without a device, with tsnet 1.106.8:
 
