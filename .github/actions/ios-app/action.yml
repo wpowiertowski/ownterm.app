@@ -40,8 +40,12 @@ runs:
         fi
 
     # Builds the committed project, as Xcode Cloud does. Unsigned: CI holds no certificates.
+    # -skipPackagePluginValidation: SwiftTerm generates two source files with a build
+    # plugin, and xcodebuild refuses a package plugin nobody has approved on the machine.
+    # The plugin is fixed by the exact version in Package.resolved (docs/RELEASING.md).
     - name: Build the app for the simulator
       shell: bash
       run: |
         xcodebuild build -project OwnTerm.xcodeproj -scheme OwnTerm \
-          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+          -destination 'generic/platform=iOS Simulator' -skipPackagePluginValidation \
+          CODE_SIGNING_ALLOWED=NO
