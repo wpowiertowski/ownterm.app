@@ -216,7 +216,7 @@ final class SSHSpikeModel {
     }
 
     private func show(_ piece: Data) {
-        transcript += filter.text(from: piece)
+        filter.apply(piece, to: &transcript)
         if transcript.count > Self.transcriptLimit {
             transcript = String(transcript.suffix(Self.transcriptLimit / 2))
         }
@@ -400,8 +400,9 @@ private struct SpikeAuth: SSHAuthDelegate {
     }
 }
 
-/// Removes terminal control sequences from a shell's output, so that it can be shown as
-/// plain text. Sequences may be split between two pieces of output, so it keeps its place.
+/// Turns a shell's output into plain text: control sequences are removed, and the two
+/// ways a shell rewrites its line are applied. Sequences may be split between two pieces
+/// of output, so it keeps its place.
 struct ControlSequenceFilter {
     private enum Place {
         case text
@@ -416,16 +417,45 @@ struct ControlSequenceFilter {
     private var place = Place.text
     /// Bytes of a UTF-8 character that the last piece ended in the middle of.
     private var pending: [UInt8] = []
+    /// A carriage return was the last byte of text. With a line feed it ends the line;
+    /// before anything else it means that the line is written again from its start.
+    private var returned = false
 
-    mutating func text(from piece: Data) -> String {
+    /// Adds a piece of output to `text`.
+    ///
+    /// A backspace removes the character before it: zsh echoes the first character of a
+    /// command, then steps back and writes the whole command, which without this shows
+    /// as `lls` for `ls`. A carriage return alone starts the line again, as prompts and
+    /// progress displays do.
+    mutating func apply(_ piece: Data, to text: inout String) {
         var kept = pending
         pending = []
+        func flush() {
+            text += String(decoding: kept, as: UTF8.self)
+            kept.removeAll(keepingCapacity: true)
+        }
         for byte in piece {
             switch place {
             case .text:
+                if returned, byte != 0x0A, byte != 0x0D {
+                    returned = false
+                    flush()
+                    if let lineEnd = text.lastIndex(of: "\n") {
+                        text.removeSubrange(text.index(after: lineEnd)...)
+                    } else {
+                        text.removeAll()
+                    }
+                }
                 switch byte {
                 case 0x1B: place = .escape
-                case 0x0D, 0x07: break // carriage return, bell
+                case 0x0D: returned = true
+                case 0x0A:
+                    returned = false
+                    kept.append(byte)
+                case 0x08:
+                    flush()
+                    if let last = text.last, last != "\n" { text.removeLast() }
+                case 0x07: break // bell
                 default: kept.append(byte)
                 }
             case .escape:
@@ -453,6 +483,6 @@ struct ControlSequenceFilter {
                 kept.removeLast(tail + 1)
             }
         }
-        return String(decoding: kept, as: UTF8.self)
+        flush()
     }
 }
