@@ -248,15 +248,16 @@ How each required feature is covered:
 | Key types | Ed25519 and ECDSA P-256 generated in the app; RSA, ECDSA P-384/521 and Ed25519 accepted on import in OpenSSH format. |
 | Secure Enclave | A Go `Signer` whose `Sign` calls a Swift callback. Swift signs with `SecureEnclave.P256.Signing.PrivateKey`. The public key type is `ecdsa-sha2-nistp256`. |
 | Keyboard-interactive | The Go challenge callback forwards prompts to Swift. Swift shows a native sheet, with a secure field when echo is off. |
-| Host key verification | The Go `HostKeyCallback` forwards the key and fingerprint to Swift and blocks until Swift answers. The known-hosts store lives in Swift (section 4.6). Trust on first use with an explicit prompt; a changed key is a hard stop. |
+| Host key verification | The Go `HostKeyCallback` forwards the key and fingerprint to Swift and blocks until Swift answers. The known-hosts store lives in Swift (section 4.6). Trust on first use with an explicit prompt; a changed key is a hard stop. A server usually has several host keys. For a host with no stored key the bridge asks for Ed25519 first, then ECDSA, then RSA, as OpenSSH does. For a host with a stored key the app asks for that key's type, so that the server presents the stored key and not another one that would look like a changed key. |
 | Jump hosts | One hop in v1, configured per host (`ProxyJump` equivalent). Each hop's host key is verified separately. |
 | Tailscale SSH | `none` auth succeeds with no credentials. Check mode sends its URL as an SSH auth banner and holds authentication open ([tailssh.go](https://github.com/tailscale/tailscale/blob/main/ssh/tailssh/tailssh.go), **verified**), so the bridge surfaces `BannerCallback` text to Swift and does not time out the auth phase while a banner URL is showing. |
 
 Risks:
 
-- Every byte of terminal output crosses the Go to Swift boundary. Cost per
-  call is an **assumption** (expected to be small if output is batched into
-  one callback per read). Milestone M1 measures it.
+- Every byte of terminal output crosses the Go to Swift boundary. On a Mac,
+  50 MB from a container's `sshd` reach Swift at about 600 MB/s, in pieces
+  of up to 64 KB: **verified** by test. The rate on an iPhone is still to be
+  measured in milestone M1; the criterion there is 10 MB/s.
 - The bridge API is custom code that only this project maintains. It is kept
   narrow: connect, authenticate callbacks, open PTY, write, resize, close.
 - `x/crypto/ssh` is a library, not a client: `ssh_config` parsing, agent
@@ -794,40 +795,67 @@ public protocol TailnetNode: Transport {
 
 ### SSH session
 
+Built in milestone M1: the protocols are in `Sources/Core/SSH.swift` and
+`BridgeKit` implements them on the Go bridge. In outline:
+
 ```swift
 public protocol SSHConnector: Sendable {
-    /// Connects and authenticates. `route` lists jump hosts, outermost first.
-    func connect(to endpoint: Endpoint,
-                 route: [Endpoint],
-                 over transport: any Transport,
-                 auth: any SSHAuthDelegate) async throws -> any SSHSession
+    /// Connects and authenticates. The time limit does not run while the delegate answers.
+    func connect(to endpoint: Endpoint, user: String, route: Route,   // .direct, .tailnet
+                 handshakeTimeout: Duration, auth: any SSHAuthDelegate) async throws(SSHError) -> any SSHSession
 }
 
 /// Every decision the SSH layer cannot make alone.
 public protocol SSHAuthDelegate: Sendable {
-    func verify(hostKey: HostKey, for endpoint: Endpoint) async -> HostKeyDecision   // .accept, .reject
-    func nextAttempt(for endpoint: Endpoint, user: String,
-                     offered: Set<AuthMethod>, failed: [AuthMethod]) async -> AuthAttempt?
-                     // .none, .publicKey(any SigningKey), .password(String), .interactive
-    func answer(_ challenge: InteractiveChallenge) async -> [String]?
+    func verify(hostKey: HostKey, for endpoint: Endpoint) async -> Bool
+    func privateKeys(for endpoint: Endpoint, user: String) async -> [PrivateKeyFile]
+    func password(for endpoint: Endpoint, user: String, attempt: Int) async -> String?   // nil gives up
+    func answer(_ challenge: InteractiveChallenge, for endpoint: Endpoint, user: String) async -> [String]?
     func show(banner: String, for endpoint: Endpoint) async
 }
 
 public protocol SSHSession: Sendable {
-    func run(_ command: String) async throws -> CommandResult           // exec, collect output
-    func open(_ request: ChannelRequest) async throws -> any SSHChannel // .shell(pty), .exec(command, pty?)
+    var serverVersion: String { get }
+    var disconnected: AsyncStream<SSHError> { get }                     // yields once
+    func run(_ command: String, timeout: Duration, limit: Int) async throws(SSHError) -> CommandResult
+    func open(_ request: ChannelRequest) async throws(SSHError) -> any SSHChannel   // shell or command, terminal or not
     func ping(timeout: Duration) async -> Bool                          // liveness probe
-    var disconnected: AsyncStream<DisconnectReason> { get }
     func close() async
 }
 
 public protocol SSHChannel: Sendable {
-    var output: AsyncThrowingStream<Data, Error> { get }
-    func write(_ data: Data) async throws
-    func resize(_ size: TerminalSize) async throws
+    var output: AsyncThrowingStream<Data, any Error> { get }            // pulled: a slow reader slows the program
+    var errorOutput: AsyncThrowingStream<Data, any Error> { get }
+    func write(_ data: Data) async throws(SSHError)
+    func closeInput() async throws(SSHError)
+    func resize(_ size: TerminalSize) async throws(SSHError)
+    func exitStatus(timeout: Duration) async -> ExitStatus?
     func close() async
 }
 ```
+
+How this differs from the first sketch, and why:
+
+- The server, not the delegate, decides the order of credential questions.
+  The SSH library tries `none`, then keys, then keyboard-interactive, then a
+  password, each only if the server takes it, and the delegate answers the
+  question it is asked. A `nextAttempt` that picked the method would have
+  had to second-guess the library.
+- Keys cross into the bridge as OpenSSH text for now (`PrivateKeyFile`).
+  Milestone M4 replaces that with a key that signs in Swift, which Secure
+  Enclave keys need.
+- Jump hosts (`route` as a list of endpoints) come with milestone M4.
+- `connect` takes the host key types to accept (`hostKeyTypes`). The
+  known-hosts store passes the stored key's type; see "Host key
+  verification" in section 4.2.
+- Output is pulled, not pushed: each piece is read from the server when the
+  consumer asks for it, so SSH's own flow control bounds memory under a
+  flood of output (scenario 6 in section 10).
+
+Across the C boundary a connection is a conversation of JSON events and
+replies, read by a blocking call; channel output is read by a blocking call
+that copies into the caller's buffer. There are no callbacks from Go into
+Swift. The header `ownterm_bridge.h` has the contract.
 
 ### Terminal
 
