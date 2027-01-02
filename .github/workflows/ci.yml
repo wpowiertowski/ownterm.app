@@ -143,12 +143,14 @@ jobs:
       # First the pure Swift targets with no bridge, then everything with it. The grep
       # fails the step if the bridge tests were silently left out of the second run.
       # Host networking lets tests in the container reach the test servers on 127.0.0.1.
+      # The repository is mounted at the path it has on the runner, because .env.test
+      # names the test key by its full path there.
       - name: Swift tests without and with the bridge
         run: |
           goroot="$(go env GOROOT)"
           docker run --rm \
             --network host \
-            -v "$PWD":/workspace -w /workspace \
+            -v "$PWD":"$PWD" -w "$PWD" \
             -v "$goroot":/usr/local/go:ro \
             -e PATH=/usr/local/go/bin:/usr/bin:/bin \
             -e CC=clang -e GOCACHE=/tmp/gocache -e GOFLAGS=-buildvcs=false \

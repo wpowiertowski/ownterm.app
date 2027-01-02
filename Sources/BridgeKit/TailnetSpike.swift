@@ -101,12 +101,6 @@ public struct SSHBannerResult: Decodable, Sendable, Equatable {
     public var succeeded: Bool { banner != nil }
 }
 
-/// An error the bridge reported.
-public struct BridgeError: Error, Equatable, Sendable, CustomStringConvertible {
-    public let message: String
-    public var description: String { message }
-}
-
 public enum TailnetSpike {
     private static let queue = DispatchQueue(label: "app.ownterm.bridge.spike", attributes: .concurrent)
 
@@ -170,48 +164,18 @@ public enum TailnetSpike {
 
     // MARK: - Calling the bridge
 
-    private struct ErrorOnly: Decodable { let error: String? }
-
     private static func command(_ call: @escaping @Sendable () -> UnsafeMutablePointer<CChar>?) async throws(BridgeError) {
-        let reply = try await decode(ErrorOnly.self, call)
+        let reply = try await decode(BridgeCall.ErrorOnly.self, call)
         if let message = reply.error, !message.isEmpty { throw BridgeError(message: message) }
     }
 
-    /// Runs a bridge call off the cooperative pool and decodes the JSON document it returns.
     private static func decode<T: Decodable & Sendable>(
         _ type: T.Type, _ call: @escaping @Sendable () -> UnsafeMutablePointer<CChar>?
     ) async throws(BridgeError) -> T {
-        let result: Result<T, BridgeError> = await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(returning: parse(type, call()))
-            }
-        }
-        return try result.get()
-    }
-
-    static func parse<T: Decodable>(_ type: T.Type, _ pointer: UnsafeMutablePointer<CChar>?) -> Result<T, BridgeError> {
-        guard let pointer else { return .failure(BridgeError(message: "the bridge returned nothing")) }
-        defer { ownterm_bridge_free(pointer) }
-        let data = Data(bytes: pointer, count: strlen(pointer))
-        return parse(type, data)
+        try await BridgeCall.decode(type, on: queue, call).get()
     }
 
     static func parse<T: Decodable>(_ type: T.Type, _ data: Data) -> Result<T, BridgeError> {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            // Go writes RFC 3339 with up to nanosecond precision.
-            let text = try decoder.singleValueContainer().decode(String.self)
-            let strategies: [Date.ISO8601FormatStyle] = [.iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .omitted),
-                                                         .iso8601]
-            for strategy in strategies {
-                if let date = try? Date(text, strategy: strategy) { return date }
-            }
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "not an RFC 3339 date: \(text)"))
-        }
-        do {
-            return .success(try decoder.decode(type, from: data))
-        } catch {
-            return .failure(BridgeError(message: "unreadable reply from the bridge: \(error)"))
-        }
+        BridgeCall.parse(type, data)
     }
 }
