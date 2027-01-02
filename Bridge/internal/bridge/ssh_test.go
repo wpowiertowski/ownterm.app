@@ -621,3 +621,27 @@ func TestSSHAgainstTestServers(t *testing.T) {
 		}
 	})
 }
+
+func TestGenerateSSHKey(t *testing.T) {
+	key := GenerateSSHKey("ownterm-test")
+	if key.Error != "" {
+		t.Fatal(key.Error)
+	}
+	signer, err := ParseSSHPrivateKey(SSHKey{PEM: key.PEM})
+	if err != nil {
+		t.Fatalf("the generated key does not parse: %v", err)
+	}
+	public, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(key.AuthorizedKey))
+	if err != nil {
+		t.Fatalf("the authorized_keys line does not parse: %v", err)
+	}
+	if !bytes.Equal(public.Marshal(), signer.PublicKey().Marshal()) || comment != "ownterm-test" {
+		t.Errorf("line %q does not match the private key", key.AuthorizedKey)
+	}
+	if key.Fingerprint != ssh.FingerprintSHA256(public) || public.Type() != "ssh-ed25519" {
+		t.Errorf("fingerprint %q, type %q", key.Fingerprint, public.Type())
+	}
+	if other := GenerateSSHKey(""); other.PEM == key.PEM || strings.Contains(other.AuthorizedKey, "ownterm") {
+		t.Error("a second key equals the first, or carries its comment")
+	}
+}

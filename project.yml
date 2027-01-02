@@ -91,6 +91,8 @@ targets:
     dependencies:
       - package: OwnTerm
         product: BridgeKit
+      - package: OwnTerm
+        product: Core
       # The Go bridge, built by `scripts/build-bridge.sh ios` and not committed. A static
       # library: linked, never embedded.
       - framework: Bridge/build/OwnTermBridge.xcframework

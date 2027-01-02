@@ -25,6 +25,13 @@ struct BridgeStatusView: View {
                     LabeledContent("Version", value: status.appVersion)
                 }
                 Section {
+                    NavigationLink("M1: SSH session", value: Spike.ssh)
+                } header: {
+                    Text("Milestone tests")
+                } footer: {
+                    Text("Logs in to a server and runs a shell, through the Go bridge.")
+                }
+                Section {
                     NavigationLink("S1: Tailscale node", value: Spike.tailnet)
                     NavigationLink("S3: Password AutoFill", value: Spike.passwordSheet)
                 } header: {
@@ -38,6 +45,7 @@ struct BridgeStatusView: View {
                 switch spike {
                 case .tailnet: TailnetSpikeView()
                 case .passwordSheet: PasswordSheetSpikeView()
+                case .ssh: SSHSpikeView()
                 }
             }
         }
@@ -73,11 +81,12 @@ struct BridgeStatus {
     }
 }
 
-/// The spike screens. The launch argument `-spike s1` or `-spike s3` opens one directly,
+/// The test screens. The launch argument `-spike s1`, `-spike s3` or `-spike m1` opens one directly,
 /// which is how a screen is reached without taps when the app is started from a script.
 enum Spike: String, Hashable {
     case tailnet = "s1"
     case passwordSheet = "s3"
+    case ssh = "m1"
 
     static var launchPath: [Spike] {
         UserDefaults.standard.string(forKey: "spike").flatMap(Spike.init(rawValue:)).map { [$0] } ?? []

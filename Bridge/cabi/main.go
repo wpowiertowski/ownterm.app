@@ -350,4 +350,9 @@ func ownterm_ssh_channel_close(channel C.int64_t) {
 	}
 }
 
+//export ownterm_ssh_generate_key
+func ownterm_ssh_generate_key(comment *C.ownterm_cstring) *C.char {
+	return reply(bridge.GenerateSSHKey(C.GoString((*C.char)(comment))))
+}
+
 func main() {}

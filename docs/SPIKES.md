@@ -12,6 +12,7 @@ Install a build first: [RELEASING.md](RELEASING.md).
 | S1. Embedded Tailscale node | S1: Tailscale node | Mostly run on an iPhone: sign-in, relaunch, the dial and a 4-minute suspend pass. A change from Wi-Fi to cellular recovers in 1.45 seconds once the app tells the node which interface is current. After 1 hour the dial succeeded in 4.9 seconds with no new sign-in, but two recoveries ran at once and one restarted the node, so the run has to be repeated with build 0.1.0 (3). |
 | S3. AutoFill without an associated domain | S3: Password AutoFill | Partly run on an iPhone: a fill works for an entry found by searching. On choosing the entry iOS asks whether to use the password once or to add the app to it. An added entry is then offered on every host's sheet, which the plan now uses as the list of server passwords. How two entries with the same user name are listed is still to test. |
 | S4. Resume on a second device through iCloud | none | Not built. Needs the iCloud and push capabilities. |
+| M1. SSH session (a milestone test, not a spike) | M1: SSH session | Built. Run in the simulator against a test server; not yet on a device. |
 
 ## S1. Tailscale node
 
@@ -58,6 +59,42 @@ Limits of this version:
   Wi-Fi to cellular. The 1-hour case is still open: see the appendix.
 - The Node section shows a warning, "getting OS base config is not supported". It is
   expected: the node cannot read the system's DNS settings on iOS.
+
+## M1. SSH session
+
+What the screen does: logs in to a server through the Go bridge, over the tailnet or over
+the device's own network, with a key or a password, and runs a login shell. The shell's
+output is shown as plain text, since the terminal view comes with milestone M2. It also
+measures how fast a command's output reaches Swift. It covers milestone M1's criterion
+"connects over the tailnet by MagicDNS name and over direct TCP, authenticates with a key
+and with a password, and streams a PTY", and its throughput criterion.
+
+1. **Key.** Tap Generate a key, then Copy public key or Share public key, and add that
+   line to `~/.ssh/authorized_keys` on a server in your tailnet.
+2. **Through the tailnet, with the key.** Start the node on the S1 screen and come back.
+   Enter the host's MagicDNS name and your user, leave both switches on, and tap Connect.
+3. **Host key.** The screen asks whether to trust the server's key and shows its
+   fingerprint. Compare it with the server's: `ssh-keygen -lf
+   /etc/ssh/ssh_host_ed25519_key.pub`. Trust it. Nothing is remembered: it asks each time.
+4. **Shell.** Type `uname -a` and send it. Try Ctrl-C on `sleep 100`. The log line after
+   connecting says which tmux the server has and which sessions exist.
+5. **Throughput.** Tap Measure throughput. Note the `RESULT` line. Milestone M1 asks for
+   10 MB/s or more; through the tailnet the network may be the limit, so repeat it over a
+   direct connection on the same Wi-Fi if the server allows one.
+6. **Password.** Disconnect, switch Offer the key off, and connect again. The password
+   sheet appears; fill it from Passwords as in S3. This is S3's flow with a real login.
+7. **Directly.** Switch Through the tailnet off and connect to a host by its address on
+   your network. On the first connection iOS asks for local network access.
+
+Bring back: the log (Share), with the `RESULT` lines.
+
+Limits of this version:
+
+- No known-hosts store: every connection asks about the host key.
+- The key is made by the bridge and kept in this device's Keychain. Keys held by the
+  Secure Enclave and keys in iCloud Keychain come with milestone M4.
+- Going to the background does nothing special, and the connection dies there. The
+  connection state machine is milestone M3.
 
 ## S3. Password AutoFill
 

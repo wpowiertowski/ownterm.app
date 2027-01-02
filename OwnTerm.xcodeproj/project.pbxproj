@@ -11,16 +11,21 @@
 		373FF2796EB60AC07F986D95 /* PasswordSheetSpikeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E226CCA7DD6864001A11A45 /* PasswordSheetSpikeView.swift */; };
 		4705FCAD3C7CB21D399D86FF /* TailnetSpikeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27668E2EA9896BF63BC7ADB5 /* TailnetSpikeView.swift */; };
 		4F175460A15AB03917D828DF /* WebAuthPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1145E0C247BEC9E0CCE80E40 /* WebAuthPresenter.swift */; };
+		5BCBE6C9B8CF2B0942F9E715 /* SSHSpikeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FFCA8629B32802AAAA77F3A /* SSHSpikeView.swift */; };
 		7815A146925FF8DD0C218C42 /* OwnTermApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDC7AD0F02D076209723FF67 /* OwnTermApp.swift */; };
 		83314AC55C5C5E7424B2BE0D /* Measurements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B81FCCC072E47D840DEA4C /* Measurements.swift */; };
+		9A07D077FE5C3CB4D1D0B2F8 /* SSHSpikeModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07D29143E1D294F444D0780C /* SSHSpikeModel.swift */; };
 		AA861FBE3C2E2D6D9D4023C0 /* BridgeStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDBE66D245009AC18F3AE01E /* BridgeStatusView.swift */; };
 		BEB0B71C5478F6AFA9D0B133 /* TailnetSpikeModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E15841673184B339F298B47 /* TailnetSpikeModel.swift */; };
 		C5DBE4122AAF016638E4F5C1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BDD6DEA44C811408A38BB6FA /* PrivacyInfo.xcprivacy */; };
 		CDC1325EBD7FBD01073CB34F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 221509AEBB56856D349045E1 /* Assets.xcassets */; };
+		D45F38EB7743E9F35A5E20CD /* Core in Frameworks */ = {isa = PBXBuildFile; productRef = 1F2355C04D012F9BBBB0241F /* Core */; };
 		D85AF9F74217CDCD8D02BC12 /* OwnTermBridge.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 124A8FA24ACFE3EC5BBF6DA4 /* OwnTermBridge.xcframework */; };
+		F5D48A3993BD0F3499791840 /* SpikeKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65DE6A7155C12E6D402F8254 /* SpikeKeychain.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		07D29143E1D294F444D0780C /* SSHSpikeModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHSpikeModel.swift; sourceTree = "<group>"; };
 		1145E0C247BEC9E0CCE80E40 /* WebAuthPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAuthPresenter.swift; sourceTree = "<group>"; };
 		124A8FA24ACFE3EC5BBF6DA4 /* OwnTermBridge.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = OwnTermBridge.xcframework; path = Bridge/build/OwnTermBridge.xcframework; sourceTree = "<group>"; };
 		221509AEBB56856D349045E1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -28,7 +33,9 @@
 		2C45A98520CAE9D3B3571C4D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		32B81FCCC072E47D840DEA4C /* Measurements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Measurements.swift; sourceTree = "<group>"; };
 		4180B981103C3BA4F888B825 /* OwnTerm.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OwnTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5FFCA8629B32802AAAA77F3A /* SSHSpikeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHSpikeView.swift; sourceTree = "<group>"; };
 		647661EE0B4DC040014D0F3D /* ownterm.app */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ownterm.app; path = .; sourceTree = SOURCE_ROOT; };
+		65DE6A7155C12E6D402F8254 /* SpikeKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpikeKeychain.swift; sourceTree = "<group>"; };
 		6E15841673184B339F298B47 /* TailnetSpikeModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TailnetSpikeModel.swift; sourceTree = "<group>"; };
 		8E226CCA7DD6864001A11A45 /* PasswordSheetSpikeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasswordSheetSpikeView.swift; sourceTree = "<group>"; };
 		BDC7AD0F02D076209723FF67 /* OwnTermApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnTermApp.swift; sourceTree = "<group>"; };
@@ -42,6 +49,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				06AE8B3AA966FB5DEE6E2154 /* BridgeKit in Frameworks */,
+				D45F38EB7743E9F35A5E20CD /* Core in Frameworks */,
 				D85AF9F74217CDCD8D02BC12 /* OwnTermBridge.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -93,6 +101,9 @@
 			children = (
 				32B81FCCC072E47D840DEA4C /* Measurements.swift */,
 				8E226CCA7DD6864001A11A45 /* PasswordSheetSpikeView.swift */,
+				65DE6A7155C12E6D402F8254 /* SpikeKeychain.swift */,
+				07D29143E1D294F444D0780C /* SSHSpikeModel.swift */,
+				5FFCA8629B32802AAAA77F3A /* SSHSpikeView.swift */,
 				6E15841673184B339F298B47 /* TailnetSpikeModel.swift */,
 				27668E2EA9896BF63BC7ADB5 /* TailnetSpikeView.swift */,
 				1145E0C247BEC9E0CCE80E40 /* WebAuthPresenter.swift */,
@@ -126,6 +137,7 @@
 			name = OwnTerm;
 			packageProductDependencies = (
 				37C8AFEB655042C4BC252DEB /* BridgeKit */,
+				1F2355C04D012F9BBBB0241F /* Core */,
 			);
 			productName = OwnTerm;
 			productReference = 4180B981103C3BA4F888B825 /* OwnTerm.app */;
@@ -189,6 +201,9 @@
 				83314AC55C5C5E7424B2BE0D /* Measurements.swift in Sources */,
 				7815A146925FF8DD0C218C42 /* OwnTermApp.swift in Sources */,
 				373FF2796EB60AC07F986D95 /* PasswordSheetSpikeView.swift in Sources */,
+				9A07D077FE5C3CB4D1D0B2F8 /* SSHSpikeModel.swift in Sources */,
+				5BCBE6C9B8CF2B0942F9E715 /* SSHSpikeView.swift in Sources */,
+				F5D48A3993BD0F3499791840 /* SpikeKeychain.swift in Sources */,
 				BEB0B71C5478F6AFA9D0B133 /* TailnetSpikeModel.swift in Sources */,
 				4705FCAD3C7CB21D399D86FF /* TailnetSpikeView.swift in Sources */,
 				4F175460A15AB03917D828DF /* WebAuthPresenter.swift in Sources */,
@@ -412,6 +427,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		1F2355C04D012F9BBBB0241F /* Core */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = Core;
+		};
 		37C8AFEB655042C4BC252DEB /* BridgeKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = BridgeKit;
